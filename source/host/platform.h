@@ -402,3 +402,126 @@ template <typename Value>
 using UniqueCoTaskMem = std::unique_ptr<Value, CoTaskMemDeleter>;
 
 }
+
+#include <windows.h>
+
+#include <limits>
+#include <string>
+#include <string_view>
+
+namespace Strokora::Platform::Windows {
+
+inline std::string wideToUtf8(std::wstring_view value) {
+    if (value.empty() ||
+        value.size() > static_cast<std::size_t>(
+            (std::numeric_limits<int>::max)())) {
+        return {};
+    }
+
+    const int inputLength = static_cast<int>(value.size());
+    const int outputLength = WideCharToMultiByte(
+        CP_UTF8,
+        WC_ERR_INVALID_CHARS,
+        value.data(),
+        inputLength,
+        nullptr,
+        0,
+        nullptr,
+        nullptr);
+    if (outputLength <= 0)
+        return {};
+
+    std::string output(static_cast<std::size_t>(outputLength), '\0');
+    if (WideCharToMultiByte(
+            CP_UTF8,
+            WC_ERR_INVALID_CHARS,
+            value.data(),
+            inputLength,
+            output.data(),
+            outputLength,
+            nullptr,
+            nullptr) != outputLength) {
+        return {};
+    }
+    return output;
+}
+
+inline std::string wideToUtf8(const wchar_t* value) {
+    return value ? wideToUtf8(std::wstring_view(value)) : std::string{};
+}
+
+inline std::wstring utf8ToWide(std::string_view value) {
+    if (value.empty() ||
+        value.size() > static_cast<std::size_t>(
+            (std::numeric_limits<int>::max)())) {
+        return {};
+    }
+
+    const int inputLength = static_cast<int>(value.size());
+    const int outputLength = MultiByteToWideChar(
+        CP_UTF8,
+        MB_ERR_INVALID_CHARS,
+        value.data(),
+        inputLength,
+        nullptr,
+        0);
+    if (outputLength <= 0)
+        return {};
+
+    std::wstring output(static_cast<std::size_t>(outputLength), L'\0');
+    if (MultiByteToWideChar(
+            CP_UTF8,
+            MB_ERR_INVALID_CHARS,
+            value.data(),
+            inputLength,
+            output.data(),
+            outputLength) != outputLength) {
+        return {};
+    }
+    return output;
+}
+
+}
+
+#include <windows.h>
+
+#include <string>
+
+namespace Strokora::Platform::Windows {
+
+inline std::string windowsError(
+        const char* operation,
+        DWORD error = GetLastError()) {
+    return std::string(operation ? operation : "Windows operation") +
+        " failed with Win32 error " + std::to_string(error);
+}
+
+inline std::wstring windowsErrorMessage(
+        DWORD error = GetLastError()) {
+    wchar_t* buffer = nullptr;
+    const DWORD length = FormatMessageW(
+        FORMAT_MESSAGE_ALLOCATE_BUFFER |
+            FORMAT_MESSAGE_FROM_SYSTEM |
+            FORMAT_MESSAGE_IGNORE_INSERTS,
+        nullptr,
+        error,
+        0,
+        reinterpret_cast<wchar_t*>(&buffer),
+        0,
+        nullptr);
+    std::wstring message =
+        length && buffer
+            ? std::wstring(buffer, length)
+            : L"未知 Windows 错误";
+    if (buffer)
+        LocalFree(buffer);
+    while (!message.empty() &&
+           (message.back() == L'\r' ||
+            message.back() == L'\n' ||
+            message.back() == L' ')) {
+        message.pop_back();
+    }
+    return std::to_wstring(error) + L": " + message;
+}
+
+}
