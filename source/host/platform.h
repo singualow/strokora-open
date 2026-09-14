@@ -525,3 +525,173 @@ inline std::wstring windowsErrorMessage(
 }
 
 }
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+namespace Strokora::Platform::Windows {
+
+inline bool writeAll(
+    HANDLE handle,
+    const void* buffer,
+    std::size_t size,
+    DWORD* failureError = nullptr) noexcept {
+    if (failureError)
+        *failureError = ERROR_SUCCESS;
+    if (!handle || handle == INVALID_HANDLE_VALUE ||
+        (!buffer && size != 0)) {
+        if (failureError)
+            *failureError = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+
+    const auto* bytes = static_cast<const std::uint8_t*>(buffer);
+    std::size_t offset = 0;
+    while (offset < size) {
+        const DWORD chunk = static_cast<DWORD>((std::min)(
+            size - offset,
+            static_cast<std::size_t>(
+                (std::numeric_limits<DWORD>::max)())));
+        DWORD written = 0;
+        if (!WriteFile(
+                handle,
+                bytes + offset,
+                chunk,
+                &written,
+                nullptr)) {
+            if (failureError)
+                *failureError = GetLastError();
+            return false;
+        }
+        if (written == 0) {
+            if (failureError)
+                *failureError = ERROR_WRITE_FAULT;
+            return false;
+        }
+        offset += written;
+    }
+    return true;
+}
+
+}
+
+#include <windows.h>
+
+#include <cerrno>
+#include <cstddef>
+#include <cwchar>
+#include <limits>
+#include <string>
+#include <string_view>
+
+namespace Strokora::Platform::Windows {
+
+inline bool parseProcessId(
+    std::wstring_view text,
+    DWORD& processId) noexcept {
+    if (text.empty())
+        return false;
+    const std::wstring owned(text);
+    wchar_t* end = nullptr;
+    errno = 0;
+    const unsigned long value = std::wcstoul(
+        owned.c_str(), &end, 10);
+    if (errno != 0 || !end || end == owned.c_str() ||
+        *end != L'\0' || value == 0 ||
+        value > (std::numeric_limits<DWORD>::max)()) {
+        return false;
+    }
+    processId = static_cast<DWORD>(value);
+    return true;
+}
+
+inline std::wstring quoteCommandArgument(std::wstring_view argument) {
+    std::wstring quoted(1, L'"');
+    std::size_t backslashes = 0;
+    for (const wchar_t character : argument) {
+        if (character == L'\\') {
+            ++backslashes;
+            continue;
+        }
+        if (character == L'"') {
+            quoted.append(backslashes * 2 + 1, L'\\');
+            quoted.push_back(L'"');
+            backslashes = 0;
+            continue;
+        }
+        quoted.append(backslashes, L'\\');
+        backslashes = 0;
+        quoted.push_back(character);
+    }
+    quoted.append(backslashes * 2, L'\\');
+    quoted.push_back(L'"');
+    return quoted;
+}
+
+}
+
+#include <windows.h>
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace Strokora::Platform::Windows {
+
+inline bool launchProcess(
+    const std::filesystem::path& executable,
+    const std::vector<std::wstring>& arguments,
+    PROCESS_INFORMATION& process,
+    DWORD& error) noexcept {
+    process = {};
+    error = ERROR_SUCCESS;
+    try {
+        std::wstring commandLine =
+            quoteCommandArgument(executable.wstring());
+        for (const std::wstring& argument : arguments) {
+            commandLine.push_back(L' ');
+            commandLine.append(quoteCommandArgument(argument));
+        }
+        commandLine.push_back(L'\0');
+
+        const std::filesystem::path workingDirectory =
+            executable.parent_path();
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        if (!CreateProcessW(
+                executable.c_str(),
+                commandLine.data(),
+                nullptr,
+                nullptr,
+                FALSE,
+                CREATE_UNICODE_ENVIRONMENT,
+                nullptr,
+                workingDirectory.c_str(),
+                &startup,
+                &process)) {
+            error = GetLastError();
+            return false;
+        }
+        if (!process.hProcess || !process.hThread) {
+            error = ERROR_INVALID_HANDLE;
+            if (process.hProcess) {
+                TerminateProcess(process.hProcess, error);
+                CloseHandle(process.hProcess);
+            }
+            if (process.hThread)
+                CloseHandle(process.hThread);
+            process = {};
+            return false;
+        }
+        return true;
+    } catch (...) {
+        error = ERROR_NOT_ENOUGH_MEMORY;
+        return false;
+    }
+}
+
+}
