@@ -780,3 +780,179 @@ bool visitProcessModules(
 }
 
 }
+
+#include <windows.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+namespace Strokora::Platform::Windows {
+
+enum class PeImageKind {
+    Executable,
+    DynamicLibrary,
+};
+
+enum class PeImageError {
+    None,
+    CannotOpen,
+    TooSmall,
+    InvalidDosHeader,
+    HeadersOutOfRange,
+    InvalidNtHeader,
+    NotAmd64,
+    WrongImageKind,
+    NotPe32Plus,
+};
+
+inline PeImageError inspectAmd64PeIdentity(
+    DWORD signature,
+    const IMAGE_FILE_HEADER& fileHeader,
+    WORD optionalMagic,
+    PeImageKind expectedKind) noexcept {
+    if (signature != IMAGE_NT_SIGNATURE)
+        return PeImageError::InvalidNtHeader;
+    if (fileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
+        return PeImageError::NotAmd64;
+    const bool isDll =
+        (fileHeader.Characteristics & IMAGE_FILE_DLL) != 0;
+    if (isDll != (expectedKind == PeImageKind::DynamicLibrary))
+        return PeImageError::WrongImageKind;
+    if (optionalMagic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+        return PeImageError::NotPe32Plus;
+    return PeImageError::None;
+}
+
+inline PeImageError inspectAmd64PeImage(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    PeImageKind expectedKind) noexcept {
+    if (!bytes || size < sizeof(IMAGE_DOS_HEADER))
+        return PeImageError::TooSmall;
+
+    IMAGE_DOS_HEADER dosHeader{};
+    std::memcpy(&dosHeader, bytes, sizeof(dosHeader));
+    if (dosHeader.e_magic != IMAGE_DOS_SIGNATURE ||
+        dosHeader.e_lfanew <= 0) {
+        return PeImageError::InvalidDosHeader;
+    }
+
+    const std::size_t ntOffset =
+        static_cast<std::size_t>(dosHeader.e_lfanew);
+    constexpr std::size_t ConNtPrefixBytes =
+        sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER);
+    if (ntOffset > size || size - ntOffset < ConNtPrefixBytes)
+        return PeImageError::HeadersOutOfRange;
+
+    DWORD signature = 0;
+    IMAGE_FILE_HEADER fileHeader{};
+    std::memcpy(&signature, bytes + ntOffset, sizeof(signature));
+    std::memcpy(
+        &fileHeader,
+        bytes + ntOffset + sizeof(signature),
+        sizeof(fileHeader));
+
+    const std::size_t optionalOffset = ntOffset + ConNtPrefixBytes;
+    if (fileHeader.SizeOfOptionalHeader <
+            sizeof(IMAGE_OPTIONAL_HEADER64) ||
+        optionalOffset > size ||
+        size - optionalOffset < fileHeader.SizeOfOptionalHeader) {
+        return PeImageError::HeadersOutOfRange;
+    }
+
+    WORD optionalMagic = 0;
+    std::memcpy(
+        &optionalMagic,
+        bytes + optionalOffset,
+        sizeof(optionalMagic));
+    return inspectAmd64PeIdentity(
+        signature, fileHeader, optionalMagic, expectedKind);
+}
+
+inline PeImageError inspectAmd64PeFile(
+    const std::filesystem::path& path,
+    PeImageKind expectedKind) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream)
+        return PeImageError::CannotOpen;
+
+    stream.seekg(0, std::ios::end);
+    const std::streamoff end = stream.tellg();
+    if (end < static_cast<std::streamoff>(sizeof(IMAGE_DOS_HEADER)))
+        return PeImageError::TooSmall;
+    const std::uint64_t fileSize = static_cast<std::uint64_t>(end);
+    stream.seekg(0, std::ios::beg);
+
+    IMAGE_DOS_HEADER dosHeader{};
+    stream.read(
+        reinterpret_cast<char*>(&dosHeader),
+        sizeof(dosHeader));
+    if (!stream || dosHeader.e_magic != IMAGE_DOS_SIGNATURE ||
+        dosHeader.e_lfanew <= 0) {
+        return PeImageError::InvalidDosHeader;
+    }
+
+    const std::uint64_t ntOffset =
+        static_cast<std::uint64_t>(dosHeader.e_lfanew);
+    constexpr std::uint64_t ConNtPrefixBytes =
+        sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER);
+    if (ntOffset > fileSize ||
+        fileSize - ntOffset < ConNtPrefixBytes) {
+        return PeImageError::HeadersOutOfRange;
+    }
+
+    stream.seekg(
+        static_cast<std::streamoff>(ntOffset), std::ios::beg);
+    DWORD signature = 0;
+    IMAGE_FILE_HEADER fileHeader{};
+    stream.read(reinterpret_cast<char*>(&signature), sizeof(signature));
+    stream.read(
+        reinterpret_cast<char*>(&fileHeader),
+        sizeof(fileHeader));
+    if (!stream)
+        return PeImageError::HeadersOutOfRange;
+
+    const std::uint64_t optionalOffset = ntOffset + ConNtPrefixBytes;
+    if (fileHeader.SizeOfOptionalHeader <
+            sizeof(IMAGE_OPTIONAL_HEADER64) ||
+        optionalOffset > fileSize ||
+        fileSize - optionalOffset < fileHeader.SizeOfOptionalHeader) {
+        return PeImageError::HeadersOutOfRange;
+    }
+
+    WORD optionalMagic = 0;
+    stream.read(
+        reinterpret_cast<char*>(&optionalMagic),
+        sizeof(optionalMagic));
+    if (!stream)
+        return PeImageError::HeadersOutOfRange;
+    return inspectAmd64PeIdentity(
+        signature, fileHeader, optionalMagic, expectedKind);
+}
+
+}
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace Strokora::Platform::Windows {
+
+using Sha256Digest = std::array<std::uint8_t, 32>;
+
+bool sha256(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    Sha256Digest& digest,
+    std::string* error = nullptr);
+
+bool sha256File(
+    const std::wstring& path,
+    Sha256Digest& digest,
+    std::string* error = nullptr);
+
+}
