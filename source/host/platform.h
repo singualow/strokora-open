@@ -695,3 +695,88 @@ inline bool launchProcess(
 }
 
 }
+
+#include <windows.h>
+
+#include <cstdint>
+
+namespace Strokora::Platform::Windows {
+
+struct EmbeddedResourceView {
+    const std::uint8_t* bytes = nullptr;
+    DWORD size = 0;
+
+    explicit operator bool() const noexcept {
+        return bytes != nullptr && size != 0;
+    }
+};
+
+inline EmbeddedResourceView loadRcDataResource(
+        HMODULE module,
+        WORD resourceId) noexcept {
+    if (!module)
+        return {};
+    const HRSRC resource = FindResourceW(
+        module,
+        MAKEINTRESOURCEW(resourceId),
+        RT_RCDATA);
+    if (!resource)
+        return {};
+    const DWORD size = SizeofResource(module, resource);
+    const HGLOBAL loaded = LoadResource(module, resource);
+    const void* bytes = loaded ? LockResource(loaded) : nullptr;
+    return bytes && size
+        ? EmbeddedResourceView{
+              static_cast<const std::uint8_t*>(bytes), size}
+        : EmbeddedResourceView{};
+}
+
+}
+
+#include <windows.h>
+#include <tlhelp32.h>
+
+#include <chrono>
+#include <thread>
+#include <utility>
+
+namespace Strokora::Platform::Windows {
+
+inline UniqueHandle createModuleSnapshot(DWORD processId) noexcept {
+    using namespace std::chrono_literals;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        UniqueHandle snapshot(CreateToolhelp32Snapshot(
+            TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
+            processId));
+        if (snapshot.isValid())
+            return snapshot;
+        if (GetLastError() != ERROR_BAD_LENGTH)
+            break;
+        std::this_thread::sleep_for(50ms);
+    }
+    return {};
+}
+
+template <typename Visitor>
+bool visitProcessModules(
+        DWORD processId,
+        Visitor&& visitor) {
+    UniqueHandle snapshot(createModuleSnapshot(processId));
+    if (!snapshot.isValid())
+        return false;
+
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (!Module32FirstW(snapshot.get(), &entry))
+        return false;
+    bool isVisitorComplete = false;
+    do {
+        if (!visitor(entry)) {
+            isVisitorComplete = true;
+            break;
+        }
+    } while (Module32NextW(snapshot.get(), &entry));
+    return isVisitorComplete || GetLastError() == ERROR_NO_MORE_FILES;
+}
+
+}
