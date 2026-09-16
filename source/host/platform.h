@@ -1058,3 +1058,202 @@ private:
 };
 
 }
+
+#include <windows.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace Strokora::Platform::Windows {
+
+struct ImGuiWindowMessage {
+    HWND window = nullptr;
+    UINT message = 0;
+    WPARAM wordParameter = 0;
+    LPARAM longParameter = 0;
+    std::uint16_t keyState = 0;
+};
+
+class ImGuiInputQueue final {
+public:
+    static constexpr std::size_t ConCapacity = 512;
+
+    struct Batch {
+        std::array<ImGuiWindowMessage, ConCapacity> messages{};
+        std::size_t size = 0;
+        bool didOverflow = false;
+    };
+
+    void push(const ImGuiWindowMessage& message) noexcept {
+        AcquireSRWLockExclusive(&_lock);
+        if (_size != 0 && isMousePosition(message.message) &&
+            isMousePosition(_messages[_size - 1].message) &&
+            _messages[_size - 1].window == message.window) {
+            _messages[_size - 1] = message;
+        } else {
+            if (_size == ConCapacity) {
+                _size = 0;
+                _didOverflow = true;
+            }
+            _messages[_size++] = message;
+        }
+        ReleaseSRWLockExclusive(&_lock);
+    }
+
+    Batch drain() noexcept {
+        Batch batch;
+        AcquireSRWLockExclusive(&_lock);
+        batch.size = _size;
+        batch.didOverflow = _didOverflow;
+        for (std::size_t index = 0; index < _size; ++index)
+            batch.messages[index] = _messages[index];
+        _size = 0;
+        _didOverflow = false;
+        ReleaseSRWLockExclusive(&_lock);
+        return batch;
+    }
+
+    void reset() noexcept {
+        AcquireSRWLockExclusive(&_lock);
+        _size = 0;
+        _didOverflow = false;
+        ReleaseSRWLockExclusive(&_lock);
+    }
+
+private:
+    static bool isMousePosition(UINT message) noexcept {
+        return message == WM_MOUSEMOVE || message == WM_NCMOUSEMOVE;
+    }
+
+    SRWLOCK _lock = SRWLOCK_INIT;
+    std::array<ImGuiWindowMessage, ConCapacity> _messages{};
+    std::size_t _size = 0;
+    bool _didOverflow = false;
+};
+
+}
+
+#include <Windows.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+
+namespace Strokora::Platform::Windows {
+
+struct InputFrame {
+    static constexpr std::size_t ConVirtualKeyCount = 256;
+
+    std::array<std::uint8_t, ConVirtualKeyCount> isKeyDown{};
+    std::array<std::uint8_t, ConVirtualKeyCount> isPressed{};
+
+    int wheelDelta = 0;
+    std::uint64_t sequence = 0;
+};
+
+struct FocusedButtonTransition {
+    bool isPressed = false;
+    bool isReleased = false;
+};
+
+class FocusedButtonTracker final {
+public:
+    [[nodiscard]] FocusedButtonTransition update(
+        bool isForeground,
+        bool isPhysicallyDown,
+        std::uint64_t focusGeneration) noexcept {
+        if (!_hasFocusGeneration ||
+            _focusGeneration != focusGeneration) {
+            clearState();
+            _focusGeneration = focusGeneration;
+            _hasFocusGeneration = true;
+        }
+
+        if (!isForeground) {
+            clearState();
+            return {};
+        }
+
+        if (!_wasForeground) {
+            _wasForeground = true;
+            _canArm = !isPhysicallyDown;
+            return {};
+        }
+
+        if (!_canArm) {
+            if (!isPhysicallyDown)
+                _canArm = true;
+            return {};
+        }
+
+        FocusedButtonTransition transition;
+        transition.isPressed = isPhysicallyDown && !_isDown;
+        transition.isReleased = !isPhysicallyDown && _isDown;
+        _isDown = isPhysicallyDown;
+        return transition;
+    }
+
+    void reset() noexcept {
+        clearState();
+        _focusGeneration = 0;
+        _hasFocusGeneration = false;
+    }
+
+private:
+    void clearState() noexcept {
+        _wasForeground = false;
+        _canArm = false;
+        _isDown = false;
+    }
+
+    bool _wasForeground = false;
+    bool _canArm = false;
+    bool _isDown = false;
+    std::uint64_t _focusGeneration = 0;
+    bool _hasFocusGeneration = false;
+};
+
+class InputRouter final {
+public:
+    static constexpr std::size_t ConVirtualKeyCount =
+        InputFrame::ConVirtualKeyCount;
+
+    InputRouter() = default;
+    InputRouter(const InputRouter&) = delete;
+    InputRouter& operator=(const InputRouter&) = delete;
+
+    void onWindowMessage(
+        UINT message, WPARAM wordParameter, LPARAM longParameter) noexcept;
+
+    void synchronizeFrame(bool isInputFocused) noexcept;
+
+    [[nodiscard]] InputFrame snapshot() const noexcept;
+    [[nodiscard]] bool isLiveDown(int virtualKey) const noexcept;
+    [[nodiscard]] std::uint64_t frameSequence() const noexcept;
+
+    void clearAllState() noexcept;
+
+    void reset() noexcept;
+
+private:
+    static bool isValidVirtualKey(int virtualKey) noexcept;
+    static int mouseVirtualKey(UINT message, WPARAM wordParameter) noexcept;
+
+    bool isPhysicalDown(int virtualKey) const noexcept;
+    void applyTransitionLocked(int virtualKey, bool isDown) noexcept;
+    void clearKeyLocked(int virtualKey) noexcept;
+    void clearMouseLocked() noexcept;
+    void clearAllLocked(bool samplePhysicalInput = true) noexcept;
+
+    mutable std::mutex _mutex;
+    std::array<std::uint8_t, ConVirtualKeyCount> _isLiveDown{};
+    std::array<std::uint8_t, ConVirtualKeyCount> _isPendingPressed{};
+    std::array<std::uint8_t, ConVirtualKeyCount> _shouldSuppressUntilRelease{};
+    int _pendingWheelDelta = 0;
+    InputFrame _frame{};
+    bool _wasInputFocused = false;
+};
+
+}
