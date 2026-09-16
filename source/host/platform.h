@@ -956,3 +956,105 @@ bool sha256File(
     std::string* error = nullptr);
 
 }
+
+namespace Strokora::Platform::Windows {
+
+constexpr bool isMouseCompatibilityInputMessage(UINT message) noexcept {
+    switch (message) {
+    case WM_MOUSEMOVE:
+    case WM_NCMOUSEMOVE:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MBUTTONDBLCLK:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+    case WM_XBUTTONDBLCLK:
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+constexpr bool shouldBlockOverlayPointer(
+        bool isLayerOverlay,
+        bool isLayerDrawingThrough,
+        bool isUnderCursor,
+        bool isInteraction) noexcept {
+    return (!isLayerOverlay || !isLayerDrawingThrough) &&
+           (isUnderCursor || isInteraction);
+}
+
+enum class WindowCursorOwner {
+    Game,
+    ImGui,
+};
+
+constexpr WindowCursorOwner resolveWindowCursorOwner(
+        bool isClickGuiVisible,
+        bool isOverlayUnderCursor,
+        bool isOverlayInteraction) noexcept {
+    return isClickGuiVisible ||
+            isOverlayUnderCursor ||
+            isOverlayInteraction
+        ? WindowCursorOwner::ImGui
+        : WindowCursorOwner::Game;
+}
+
+constexpr bool shouldForwardMessageToImGui(
+        bool isSetCursorMessage,
+        WindowCursorOwner cursorOwner) noexcept {
+    return !isSetCursorMessage ||
+           cursorOwner == WindowCursorOwner::ImGui;
+}
+
+}
+
+#include <atomic>
+#include <cstdint>
+
+namespace Strokora::Platform::Windows {
+
+enum class WindowShutdownState : std::uint8_t {
+    Idle,
+    WindowThreadRunning,
+    Complete,
+};
+
+class WindowShutdownCoordinator final {
+public:
+    bool tryBeginOnWindowThread() noexcept {
+        WindowShutdownState expected = WindowShutdownState::Idle;
+        return _state.compare_exchange_strong(
+            expected,
+            WindowShutdownState::WindowThreadRunning,
+            std::memory_order_acq_rel,
+            std::memory_order_acquire);
+    }
+
+    void completeOnWindowThread() noexcept {
+        _state.store(
+            WindowShutdownState::Complete,
+            std::memory_order_release);
+    }
+
+    WindowShutdownState state() const noexcept {
+        return _state.load(std::memory_order_acquire);
+    }
+
+    bool isComplete() const noexcept {
+        return state() == WindowShutdownState::Complete;
+    }
+
+private:
+    std::atomic<WindowShutdownState> _state{WindowShutdownState::Idle};
+};
+
+}
