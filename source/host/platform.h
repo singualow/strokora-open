@@ -1257,3 +1257,106 @@ private:
 };
 
 }
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace Strokora::Platform::Windows::Detours {
+
+struct Binding {
+    void** original = nullptr;
+    void* target = nullptr;
+    void* detour = nullptr;
+    const char* label = nullptr;
+};
+
+enum class Phase : std::uint8_t {
+    None,
+    Validate,
+    Begin,
+    Attach,
+    ThreadSnapshot,
+    ThreadOpen,
+    ThreadEnlist,
+    Commit,
+    Abort,
+};
+
+inline constexpr std::size_t ConNoFailedBinding =
+    static_cast<std::size_t>(-1);
+
+inline constexpr std::uint32_t ConMaximumTransactionAttempts = 3;
+
+struct AttemptFailure {
+    std::uint32_t attempt = 0;
+    Phase phase = Phase::None;
+    long errorCode = 0;
+    std::size_t failedBinding = ConNoFailedBinding;
+    std::uint32_t threadsEnlisted = 0;
+    std::uint32_t threadsEnumerated = 0;
+    std::uint32_t threadsSkipped = 0;
+    std::uint32_t transientThreadFailures = 0;
+    bool isAbortAttempted = false;
+    long abortErrorCode = 0;
+    bool isRetried = false;
+};
+
+struct AttachResult {
+    bool isSuccess = false;
+    Phase phase = Phase::None;
+    long errorCode = 0;
+    std::size_t failedBinding = ConNoFailedBinding;
+    std::uint32_t attempts = 0;
+    std::uint32_t threadsEnlisted = 0;
+    std::uint32_t threadsSkipped = 0;
+
+    std::uint32_t threadsEnumerated = 0;
+    std::uint32_t transientThreadFailures = 0;
+
+    std::array<
+        AttemptFailure,
+        ConMaximumTransactionAttempts> failureHistory{};
+    std::uint32_t failureCount = 0;
+};
+
+AttachResult attachBatch(
+    const std::vector<Binding>& bindings) noexcept;
+
+Game::HookFailure summarizeFailure(
+    const AttachResult& result,
+    Game::HookFailureScope scope) noexcept;
+
+
+const char* phaseName(Phase phase) noexcept;
+std::string describeError(long errorCode);
+std::string describeAttemptFailure(
+    const AttemptFailure& failure);
+
+}
+
+#include <windows.h>
+#include <d3d11.h>
+
+namespace Strokora::Platform::Windows::Hooks {
+    struct RuntimeViews;
+    bool init(Game::HookFailure& failure, RuntimeViews runtime);
+    bool tryGetCapturedDevice(
+        HWND& window,
+        ID3D11Device*& device) noexcept;
+    void beginSetup();
+    void endSetup();
+    void rollbackStartup() noexcept;
+    void beginShutdown() noexcept;
+    bool shutdownRuntimeOnWindowThread(DWORD timeoutMs) noexcept;
+    void releaseRuntimeResources() noexcept;
+    void publishProcessDetach() noexcept;
+    bool isShuttingDown();
+    bool isGameWindowForeground() noexcept;
+    std::uint64_t gameWindowFocusGeneration() noexcept;
+    void waitForRuntimeHooksToDrain();
+    bool subclassWindow() noexcept;
+    void requestMainThreadTick();
+}
