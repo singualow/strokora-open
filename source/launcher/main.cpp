@@ -179,5 +179,67 @@ bool setAmd64DllReason(
     }
     return false;
 }
+
+bool sha256(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    Sha256Digest& digest,
+    std::wstring& reason) {
+    std::string detail;
+    if (!Strokora::Platform::Windows::sha256(
+            bytes, size, digest, &detail)) {
+        reason = L"SHA-256 计算失败（" +
+            std::wstring(detail.begin(), detail.end()) + L"）";
+        return false;
+    }
+    return true;
+}
+
+std::wstring digestHex(const Sha256Digest& digest) {
+    static constexpr wchar_t ConHex[] = L"0123456789abcdef";
+    std::wstring value;
+    value.reserve(digest.size() * 2);
+    for (const std::uint8_t byte : digest) {
+        value.push_back(ConHex[(byte >> 4) & 0x0f]);
+        value.push_back(ConHex[byte & 0x0f]);
+    }
+    return value;
+}
+
+bool isAmd64DllImage(
+    const std::uint8_t* bytes,
+    std::size_t size,
+    std::wstring& reason) {
+    return setAmd64DllReason(
+        inspectAmd64PeImage(
+            bytes, size, PeImageKind::DynamicLibrary),
+        reason);
+}
+
+std::optional<EmbeddedDll> loadEmbeddedDll(
+    std::wstring& reason) {
+    const auto resource = loadRcDataResource(
+        GetModuleHandleW(nullptr),
+        STROKORA_RESOURCE_DLL);
+    if (!resource) {
+        reason = L"无法读取内嵌 DLL 资源：" +
+            windowsErrorMessage();
+        return std::nullopt;
+    }
+
+    EmbeddedDll payload;
+    payload.bytes = resource.bytes;
+    payload.size = resource.size;
+    if (!isAmd64DllImage(payload.bytes, payload.size, reason))
+        return std::nullopt;
+    if (!sha256(
+            payload.bytes,
+            payload.size,
+            payload.digest,
+            reason)) {
+        return std::nullopt;
+    }
+    return payload;
+}
 }
 }
