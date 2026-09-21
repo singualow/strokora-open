@@ -577,5 +577,58 @@ bool isHelperAlreadyLoaded(
     });
     return isFound;
 }
+
+bool isProcessRunning(DWORD processId) {
+    UniqueHandle process(
+        OpenProcess(SYNCHRONIZE, FALSE, processId));
+    if (!process.isValid())
+        return findLiveGame(ConGameExecutable).pid == processId;
+    return WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT;
+}
+
+enum class ModuleWaitResult {
+    Found,
+    TimedOut,
+    ProcessExited,
+    QueryUnavailable
+};
+
+ModuleWaitResult waitForModule(
+    DWORD processId,
+    const std::wstring& moduleName,
+    std::chrono::seconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    int consecutiveQueryFailures = 0;
+    while (std::chrono::steady_clock::now() < deadline) {
+        bool isQueried = false;
+        if (isModuleLoaded(processId, moduleName, &isQueried))
+            return ModuleWaitResult::Found;
+        if (!isProcessRunning(processId))
+            return ModuleWaitResult::ProcessExited;
+        if (!isQueried) {
+            if (++consecutiveQueryFailures >= 8)
+                return ModuleWaitResult::QueryUnavailable;
+        } else {
+            consecutiveQueryFailures = 0;
+        }
+        std::this_thread::sleep_for(250ms);
+    }
+    return ModuleWaitResult::TimedOut;
+}
+
+bool launchGame() {
+    std::wcout << L"正在通过 Steam 启动 Draw & Guess...\n";
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = L"open";
+    info.lpFile = ConSteamUri;
+    info.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&info))
+        return false;
+    if (info.hProcess)
+        CloseHandle(info.hProcess);
+    return true;
+}
 }
 }
