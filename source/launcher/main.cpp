@@ -241,5 +241,116 @@ std::optional<EmbeddedDll> loadEmbeddedDll(
     }
     return payload;
 }
+
+Filesystem::path payloadDirectory() {
+    PWSTR rawLocalAppData = nullptr;
+    const HRESULT result = SHGetKnownFolderPath(
+        FOLDERID_LocalAppData,
+        KF_FLAG_CREATE,
+        nullptr,
+        &rawLocalAppData);
+    UniqueCoTaskMem<wchar_t> localAppData(rawLocalAppData);
+    Filesystem::path base;
+    if (SUCCEEDED(result) &&
+        localAppData) {
+        base = localAppData.get();
+    } else {
+        std::error_code error;
+        base = Filesystem::temp_directory_path(error);
+        if (error)
+            base = Filesystem::current_path();
+    }
+    return base / L"Strokora-Open";
+}
+
+bool isFileMatchingPayload(
+    const Filesystem::path& path,
+    const EmbeddedDll& payload) {
+    std::error_code error;
+    const std::uintmax_t fileSize =
+        Filesystem::file_size(path, error);
+    if (error || fileSize != payload.size)
+        return false;
+
+    Sha256Digest digest{};
+    return Strokora::Platform::Windows::sha256File(path.wstring(), digest) &&
+        digest == payload.digest;
+}
+
+struct PayloadCleanupResult {
+    std::size_t removed = 0;
+    std::size_t failed = 0;
+};
+
+PayloadCleanupResult cleanupOtherPayloadDlls(
+    const Filesystem::path& directory,
+    const Filesystem::path& retainedPath) {
+    PayloadCleanupResult result;
+    std::error_code iterationError;
+    Filesystem::directory_iterator iterator(directory, iterationError);
+    const Filesystem::directory_iterator end;
+    if (iterationError) {
+        result.failed = 1;
+        std::wcerr
+            << L"警告：无法枚举 DLL 缓存目录，"
+               L"旧版本将在下次启动时重试清理（错误 "
+            << iterationError.value() << L"）。\n";
+        return result;
+    }
+
+    const std::wstring retainedName =
+        retainedPath.filename().wstring();
+    while (iterator != end) {
+        const Filesystem::directory_entry entry = *iterator;
+        iterator.increment(iterationError);
+
+        const Filesystem::path candidate = entry.path();
+        if (!isEqualInsensitive(
+                candidate.extension().wstring(), L".dll") ||
+            isEqualInsensitive(
+                candidate.filename().wstring(), retainedName)) {
+            if (iterationError)
+                break;
+            continue;
+        }
+
+        std::error_code statusError;
+        const Filesystem::file_status status =
+            entry.symlink_status(statusError);
+        if (statusError) {
+            ++result.failed;
+            std::wcerr
+                << L"警告：无法检查旧 DLL 缓存："
+                << candidate.wstring() << L"（错误 "
+                << statusError.value() << L"）。\n";
+        } else if (Filesystem::is_regular_file(status) ||
+                   Filesystem::is_symlink(status)) {
+            std::error_code removeError;
+            if (Filesystem::remove(candidate, removeError)) {
+                ++result.removed;
+            } else if (removeError) {
+                ++result.failed;
+                std::wcerr
+                    << L"警告：无法删除旧 DLL 缓存："
+                    << candidate.wstring() << L"（错误 "
+                    << removeError.value()
+                    << L"），如果游戏仍在使用它，"
+                       L"退出游戏后再次启动即可重试。\n";
+            }
+        }
+
+        if (iterationError)
+            break;
+    }
+
+    if (iterationError) {
+        ++result.failed;
+        std::wcerr
+            << L"警告：枚举 DLL 缓存时中断，"
+               L"剩余旧版本将在下次启动时重试清理（错误 "
+            << iterationError.value() << L"）。\n";
+    }
+    return result;
+}
 }
 }
