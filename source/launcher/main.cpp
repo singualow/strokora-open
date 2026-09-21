@@ -352,5 +352,128 @@ PayloadCleanupResult cleanupOtherPayloadDlls(
     }
     return result;
 }
+
+bool writePayloadFile(
+    const Filesystem::path& path,
+    const EmbeddedDll& payload,
+    DWORD& failureError,
+    std::wstring& reason) {
+    failureError = ERROR_SUCCESS;
+    UniqueHandle file(CreateFileW(
+        path.c_str(),
+        GENERIC_WRITE,
+        0,
+        nullptr,
+        CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
+        nullptr));
+    if (!file.isValid()) {
+        failureError = GetLastError();
+        reason = L"无法创建临时 DLL：" +
+            windowsErrorMessage(failureError);
+        return false;
+    }
+
+    if (!Strokora::Platform::Windows::writeAll(
+            file.get(),
+            payload.bytes,
+            payload.size,
+            &failureError)) {
+        reason = L"写入内嵌 DLL 失败：" +
+            windowsErrorMessage(failureError);
+        file.reset();
+        DeleteFileW(path.c_str());
+        return false;
+    }
+    if (!FlushFileBuffers(file.get())) {
+        failureError = GetLastError();
+        reason = L"刷新内嵌 DLL 失败：" +
+            windowsErrorMessage(failureError);
+        file.reset();
+        DeleteFileW(path.c_str());
+        return false;
+    }
+    file.reset();
+    return true;
+}
+
+std::optional<Filesystem::path> extractEmbeddedDll(
+    std::wstring& reason) {
+    const auto payload = loadEmbeddedDll(reason);
+    if (!payload)
+        return std::nullopt;
+
+    const Filesystem::path directory = payloadDirectory();
+    std::error_code error;
+    Filesystem::create_directories(directory, error);
+    if (error) {
+        reason = L"无法创建 DLL 缓存目录：" +
+            directory.wstring() + L"（" +
+            std::to_wstring(error.value()) + L"）";
+        return std::nullopt;
+    }
+
+    const std::wstring digest = digestHex(payload->digest);
+    const Filesystem::path finalPath =
+        directory / (digest + L".dll");
+    if (isFileMatchingPayload(finalPath, *payload))
+        return normalizePath(finalPath);
+
+    Filesystem::path temporaryPath;
+    bool isCreated = false;
+    DWORD writeError = ERROR_SUCCESS;
+    for (unsigned int attempt = 0; attempt < 8; ++attempt) {
+        temporaryPath = directory /
+            (digest + L".tmp." +
+             std::to_wstring(GetCurrentProcessId()) + L"." +
+             std::to_wstring(GetTickCount64()) + L"." +
+             std::to_wstring(attempt));
+        if (writePayloadFile(
+                temporaryPath,
+                *payload,
+                writeError,
+                reason)) {
+            isCreated = true;
+            break;
+        }
+        if (writeError != ERROR_FILE_EXISTS &&
+            writeError != ERROR_ALREADY_EXISTS) {
+            break;
+        }
+    }
+    if (!isCreated)
+        return std::nullopt;
+
+    std::wstring validationError;
+    const bool isImageValid =
+        isAmd64Dll(temporaryPath, validationError);
+    const bool isHashValid =
+        isFileMatchingPayload(temporaryPath, *payload);
+    if (!isImageValid || !isHashValid) {
+        DeleteFileW(temporaryPath.c_str());
+        reason = isImageValid
+            ? L"释放后的 DLL SHA-256 校验失败"
+            : L"释放后的 DLL 校验失败：" +
+                  validationError;
+        return std::nullopt;
+    }
+
+    if (!MoveFileExW(
+            temporaryPath.c_str(),
+            finalPath.c_str(),
+            MOVEFILE_REPLACE_EXISTING |
+                MOVEFILE_WRITE_THROUGH)) {
+        const DWORD moveError = GetLastError();
+        if (isFileMatchingPayload(finalPath, *payload)) {
+            DeleteFileW(temporaryPath.c_str());
+            return normalizePath(finalPath);
+        }
+        DeleteFileW(temporaryPath.c_str());
+        reason = L"无法发布内嵌 DLL：" +
+            windowsErrorMessage(moveError);
+        return std::nullopt;
+    }
+    return normalizePath(finalPath);
+}
 }
 }
