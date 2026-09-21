@@ -475,5 +475,107 @@ std::optional<Filesystem::path> extractEmbeddedDll(
     }
     return normalizePath(finalPath);
 }
+
+bool isAmd64Dll(const Filesystem::path& path, std::wstring& reason) {
+    return setAmd64DllReason(
+        inspectAmd64PeFile(
+            path, PeImageKind::DynamicLibrary),
+        reason);
+}
+
+std::optional<std::uintptr_t> resolveInitializeExportRva(
+    const Filesystem::path& path,
+    std::wstring& reason) {
+    HMODULE mapped = LoadLibraryExW(
+        path.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+    if (!mapped) {
+        reason = L"无法映射 DLL 导出表：" +
+            windowsErrorMessage();
+        return std::nullopt;
+    }
+
+    FARPROC initialize = GetProcAddress(mapped, ConInitializeExport);
+    if (!initialize) {
+        reason = L"插件 DLL 缺少初始化入口";
+        FreeLibrary(mapped);
+        return std::nullopt;
+    }
+
+    const auto base = reinterpret_cast<std::uintptr_t>(mapped);
+    const auto address = reinterpret_cast<std::uintptr_t>(initialize);
+    if (address <= base) {
+        FreeLibrary(mapped);
+        reason = L"插件初始化入口地址无效";
+        return std::nullopt;
+    }
+    const std::uintptr_t rva = address - base;
+    FreeLibrary(mapped);
+    return rva;
+}
+
+std::optional<std::uintptr_t> findRemoteModuleBase(
+    DWORD processId,
+    const std::wstring& moduleName) {
+    std::optional<std::uintptr_t> base;
+    visitProcessModules(processId, [&](const MODULEENTRY32W& entry) {
+        if (isEqualInsensitive(entry.szModule, moduleName)) {
+            base = reinterpret_cast<std::uintptr_t>(
+                entry.modBaseAddr);
+            return false;
+        }
+        return true;
+    });
+    return base;
+}
+
+std::optional<std::uintptr_t> waitForRemoteModuleBase(
+    DWORD processId,
+    const std::wstring& moduleName,
+    std::chrono::seconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (const auto base =
+                findRemoteModuleBase(processId, moduleName)) {
+            return base;
+        }
+        std::this_thread::sleep_for(50ms);
+    }
+    return std::nullopt;
+}
+
+bool isModuleLoaded(
+    DWORD processId,
+    const std::wstring& moduleName,
+    bool* isQuerySucceeded = nullptr) {
+    bool isFound = false;
+    const bool isQueried = visitProcessModules(
+        processId,
+        [&](const MODULEENTRY32W& entry) {
+            isFound = isEqualInsensitive(
+                entry.szModule, moduleName);
+            return !isFound;
+        });
+    if (isQuerySucceeded)
+        *isQuerySucceeded = isQueried;
+    return isQueried && isFound;
+}
+
+bool isHelperAlreadyLoaded(
+    DWORD processId,
+    const Filesystem::path& selectedDll) {
+    const std::wstring selectedName =
+        lowercase(selectedDll.filename().wstring());
+    bool isFound = false;
+    visitProcessModules(processId, [&](const MODULEENTRY32W& entry) {
+        const std::wstring module = lowercase(entry.szModule);
+        const bool isSelected = module == selectedName;
+        const bool isHelperFamily =
+            module.rfind(L"strokora", 0) == 0 &&
+            Filesystem::path(module).extension() == L".dll";
+        isFound = isSelected || isHelperFamily;
+        return !isFound;
+    });
+    return isFound;
+}
 }
 }
