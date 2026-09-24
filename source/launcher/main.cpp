@@ -792,5 +792,63 @@ bool injectDll(DWORD processId, const Filesystem::path& dllPath) {
                << initializeThreadId << L"）。\n";
     return true;
 }
+
+
+void printUsage(const wchar_t* executable) {
+    std::wcout
+        << L"咕咕插件启动器\n\n"
+        << L"用法：\n"
+        << L"  " << executable << L" --run\n"
+        << L"  " << executable << L" --run --verify\n"
+        << L"\n"
+        << L"直接运行时会静默使用启动器中内嵌的咕咕插件 DLL，"
+        <<
+           L"--run 显示控制台，"
+           L"--verify 只验证并释放内嵌资源，不启动游戏，"
+           L"所有版本都只使用当前 EXE 内嵌的 DLL。\n";
+}
+
+bool initializeConsole() {
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+        if (GetConsoleCP() == 0 && !AllocConsole())
+            return false;
+    }
+
+    const auto prepareStream = [](
+            FILE* stream,
+            const wchar_t* device,
+            const wchar_t* mode) {
+        FILE* reopened = nullptr;
+        return _wfreopen_s(&reopened, device, mode, stream) == 0 &&
+            reopened != nullptr;
+    };
+    if (!prepareStream(stdout, L"CONOUT$", L"w") ||
+        !prepareStream(stderr, L"CONOUT$", L"w") ||
+        !prepareStream(stdin, L"CONIN$", L"r")) {
+        return false;
+    }
+    std::wcout.clear();
+    std::wcerr.clear();
+    std::wcin.clear();
+
+    if (!SetConsoleOutputCP(CP_UTF8) ||
+        !SetConsoleCP(CP_UTF8) ||
+        _setmode(_fileno(stdout), _O_U8TEXT) == -1 ||
+        _setmode(_fileno(stderr), _O_U8TEXT) == -1) {
+        return false;
+    }
+    SetConsoleTitleW(L"咕咕插件启动器");
+    return true;
+}
+
+
+int reportLaunchFailure(const wchar_t* message, int exitCode,
+        const std::wstring& detail = {}) {
+    std::wcerr << L"错误：" << (detail.empty() ? message : detail) << L'\n';
+    showLauncherPrompt(message);
+    return exitCode;
+}
+
+
 }
 }
