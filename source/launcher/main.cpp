@@ -851,4 +851,184 @@ int reportLaunchFailure(const wchar_t* message, int exitCode,
 
 
 }
+
+int runLauncher(
+    int argc,
+    wchar_t* argv[]) {
+    static_assert(
+        sizeof(void*) == 8,
+        "咕咕插件启动器必须构建为 x64");
+
+
+    if (argc >= 2 &&
+        (isEqualInsensitive(argv[1], L"--help") ||
+         isEqualInsensitive(argv[1], L"-h") ||
+         isEqualInsensitive(argv[1], L"/?"))) {
+        printUsage(argv[0]);
+        return 0;
+    }
+    const bool isVerifyOnly =
+        argc == 2 &&
+        isEqualInsensitive(argv[1], L"--verify");
+    if (argc != 1 && !isVerifyOnly) {
+        printUsage(argv[0]);
+        return 2;
+    }
+
+    MutexLock launcherLock(ConLauncherMutex);
+    if (!launcherLock.hasOwnership()) {
+        std::wcerr
+            << L"错误：另一个启动器实例正在运行，"
+               L"或无法获取启动互斥锁。\n";
+        return 2;
+    }
+
+
+    std::wstring extractionError;
+    std::optional<Filesystem::path> selected =
+        extractEmbeddedDll(extractionError);
+    if (!selected) {
+        return reportLaunchFailure(L"无法提取插件，请检查权限和磁盘空间。", 3,
+            L"无法释放内嵌咕咕插件 DLL：" + extractionError);
+    }
+
+    std::error_code error;
+    if (!Filesystem::is_regular_file(*selected, error)) {
+        return reportLaunchFailure(L"插件文件缺失，请重新构建启动器。", 3,
+            L"找不到 DLL：" + selected->wstring());
+    }
+
+    std::wstring validationError;
+    if (!isAmd64Dll(*selected, validationError)) {
+        DeleteFileW(selected->c_str());
+        return reportLaunchFailure(L"插件文件无效，请重新构建启动器。", 3,
+            L"注入目标无效：" + validationError);
+    }
+    if (!resolveInitializeExportRva(*selected, validationError)) {
+        DeleteFileW(selected->c_str());
+        return reportLaunchFailure(L"插件初始化入口无效，请重新构建启动器。", 3,
+            L"注入目标缺少初始化入口：" + validationError);
+    }
+
+    const PayloadCleanupResult cleanup =
+        cleanupOtherPayloadDlls(
+            selected->parent_path(), *selected);
+    if (cleanup.removed > 0) {
+        std::wcout
+            << L"已清理旧 DLL 缓存："
+            << cleanup.removed << L" 个。\n";
+    }
+    if (cleanup.failed > 0) {
+        std::wcerr
+            << L"警告：仍有 " << cleanup.failed
+            << L" 个旧 DLL 缓存或目录项未能清理。\n";
+    }
+
+    std::wcout
+        << L"=== 咕咕插件启动器 ===\n"
+        << L"DLL（内嵌缓存）："
+        << selected->wstring() << L'\n';
+
+
+
+    if (isVerifyOnly) {
+        std::wcout
+            << L"内嵌 DLL 资源、本地 SHA-256、x64 PE 与初始化导出校验通过。\n";
+        return 0;
+    }
+
+    for (;;) {
+        const Strokora::Launcher::LauncherHomeAction homeAction =
+            Strokora::Launcher::showLauncherHome();
+        if (homeAction ==
+            Strokora::Launcher::LauncherHomeAction::Exit) {
+            return 0;
+        }
+        if (homeAction ==
+            Strokora::Launcher::LauncherHomeAction::Interrupted) {
+            std::wcerr
+                << L"错误：Launcher 主页被外部关闭。\n";
+            return 3;
+        }
+        if (homeAction !=
+            Strokora::Launcher::LauncherHomeAction::Launch) {
+            std::wcerr << L"错误：Launcher 主页初始化失败。\n";
+            return 3;
+        }
+        break;
+    }
+
+    const auto game = findOrLaunchGame(ConGameExecutable, launchGame, 120s);
+    if (game.error == ERROR_TIMEOUT)
+        return reportLaunchFailure(L"游戏启动超时，请通过 Steam 启动。", 5,
+            L"120 秒内未发现运行中的 Draw&Guess.exe。");
+    if (game.error)
+        return reportLaunchFailure(L"无法确认或启动游戏，请检查进程权限和 Steam 状态。", 4,
+            L"游戏进程查询或启动失败，PID " + std::to_wstring(game.pid) + L"：" + windowsErrorMessage(game.error));
+    const DWORD processId = game.pid;
+    std::wcout << L"游戏进程：PID " << processId << L'\n';
+    if (isHelperAlreadyLoaded(processId, *selected)) {
+        std::wcout
+            << L"当前游戏进程已经加载咕咕插件。\n";
+        return 0;
+    }
+
+    std::wcout << L"正在注入 PID " << processId << L"...\n";
+    if (!injectDll(processId, *selected))
+        return reportLaunchFailure(L"插件加载失败，请退出游戏，确认游戏版本与构建时一致后重试", 7);
+
+
+    return 0;
+}
+
+int runWinMain() {
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(
+        GetCommandLineW(), &argc);
+    if (!argv || argc <= 0)
+        return 2;
+
+    std::vector<wchar_t*> filteredArguments;
+    filteredArguments.reserve(static_cast<std::size_t>(argc));
+    filteredArguments.push_back(argv[0]);
+
+    bool isShowConsole = false;
+    for (int index = 1; index < argc; ++index) {
+        if (isEqualInsensitive(argv[index], L"--run")) {
+            isShowConsole = true;
+            continue;
+        }
+        filteredArguments.push_back(argv[index]);
+    }
+
+    if (isShowConsole && !initializeConsole()) {
+        LocalFree(argv);
+        showLauncherPrompt(L"控制台初始化失败，请重新启动。");
+        return 2;
+    }
+
+    const int result = runLauncher(
+        static_cast<int>(filteredArguments.size()),
+        filteredArguments.data());
+    LocalFree(argv);
+    return result;
+}
+
+}
+
+int WINAPI wWinMain(
+    _In_ HINSTANCE,
+    _In_opt_ HINSTANCE,
+    _In_ PWSTR,
+    _In_ int) {
+    SetProcessDpiAwarenessContext(
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    try {
+        return Strokora::Launcher::runWinMain();
+    } catch (const std::exception& error) {
+        (void)error;
+    } catch (...) {
+    }
+    Strokora::Launcher::showLauncherPrompt(L"启动器发生异常，已安全停止。");
+    return 11;
 }
