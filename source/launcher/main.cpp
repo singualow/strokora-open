@@ -630,5 +630,167 @@ bool launchGame() {
         CloseHandle(info.hProcess);
     return true;
 }
+
+bool injectDll(DWORD processId, const Filesystem::path& dllPath) {
+    std::wstring exportError;
+    const auto initializeRva =
+        resolveInitializeExportRva(dllPath, exportError);
+    if (!initializeRva) {
+        std::wcerr << L"错误：" << exportError << L'\n';
+        return false;
+    }
+
+    constexpr DWORD ConAccess =
+        PROCESS_CREATE_THREAD |
+        PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION |
+        PROCESS_VM_WRITE |
+        PROCESS_VM_READ;
+    UniqueHandle process(OpenProcess(ConAccess, FALSE, processId));
+    if (!process.isValid()) {
+        std::wcerr << L"错误：无法打开游戏进程："
+                   << windowsErrorMessage() << L'\n';
+        return false;
+    }
+
+    const std::wstring path = dllPath.wstring();
+    const SIZE_T byteCount =
+        (path.size() + 1) * sizeof(wchar_t);
+    void* remoteAddress = VirtualAllocEx(
+        process.get(),
+        nullptr,
+        byteCount,
+        MEM_COMMIT | MEM_RESERVE,
+        PAGE_READWRITE);
+    if (!remoteAddress) {
+        std::wcerr << L"错误：无法在游戏进程中分配内存："
+                   << windowsErrorMessage() << L'\n';
+        return false;
+    }
+    RemoteMemory remoteMemory(process.get(), remoteAddress);
+
+    SIZE_T bytesWritten = 0;
+    if (!WriteProcessMemory(
+            process.get(),
+            remoteMemory.get(),
+            path.c_str(),
+            byteCount,
+            &bytesWritten) ||
+        bytesWritten != byteCount) {
+        std::wcerr << L"错误：写入游戏进程内存失败："
+                   << windowsErrorMessage() << L'\n';
+        return false;
+    }
+
+    HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    FARPROC loadLibrary =
+        kernel32 ? GetProcAddress(kernel32, "LoadLibraryW") : nullptr;
+    if (!loadLibrary) {
+        std::wcerr << L"错误：无法获取 LoadLibraryW："
+                   << windowsErrorMessage() << L'\n';
+        return false;
+    }
+
+    DWORD threadId = 0;
+    UniqueHandle loadThread(CreateRemoteThread(
+        process.get(),
+        nullptr,
+        0,
+        reinterpret_cast<LPTHREAD_START_ROUTINE>(loadLibrary),
+        remoteMemory.get(),
+        0,
+        &threadId));
+    if (!loadThread.isValid()) {
+        std::wcerr << L"错误：创建远程线程失败："
+                   << windowsErrorMessage() << L'\n';
+        return false;
+    }
+
+    std::wcout << L"已创建远程线程（TID "
+               << threadId << L"）。\n";
+    const DWORD waitResult =
+        WaitForSingleObject(loadThread.get(), 15000);
+    if (waitResult != WAIT_OBJECT_0) {
+        remoteMemory.abandon();
+        if (waitResult == WAIT_TIMEOUT) {
+            std::wcerr
+                << L"错误：LoadLibraryW 在 15 秒内未完成。\n";
+        } else {
+            std::wcerr << L"错误：等待远程线程失败："
+                       << windowsErrorMessage() << L'\n';
+        }
+        return false;
+    }
+
+    DWORD loadResult = 0;
+    if (!GetExitCodeThread(loadThread.get(), &loadResult)) {
+        std::wcerr << L"错误：无法读取远程线程退出码："
+                   << windowsErrorMessage() << L'\n';
+        return false;
+    }
+    if (!loadResult) {
+        std::wcerr
+            << L"错误：游戏进程中的 LoadLibraryW 调用失败。\n";
+        return false;
+    }
+
+    const auto remoteBase = waitForRemoteModuleBase(
+        processId, dllPath.filename().wstring(), 5s);
+    if (!remoteBase ||
+        *initializeRva >
+            (std::numeric_limits<std::uintptr_t>::max)() -
+                *remoteBase) {
+        std::wcerr
+            << L"错误：无法定位游戏进程中的 DLL 基址。\n";
+        return false;
+    }
+
+    const std::uintptr_t initializeAddress =
+        *remoteBase + *initializeRva;
+    DWORD initializeThreadId = 0;
+    UniqueHandle initializeThread(CreateRemoteThread(
+        process.get(),
+        nullptr,
+        0,
+        reinterpret_cast<LPTHREAD_START_ROUTINE>(
+            initializeAddress),
+        nullptr,
+        0,
+        &initializeThreadId));
+    if (!initializeThread.isValid()) {
+        std::wcerr << L"错误：创建 DLL 初始化线程失败："
+                   << windowsErrorMessage() << L'\n';
+        return false;
+    }
+
+    const DWORD initializeWait =
+        WaitForSingleObject(initializeThread.get(), 15000);
+    if (initializeWait != WAIT_OBJECT_0) {
+        if (initializeWait == WAIT_TIMEOUT) {
+            std::wcerr
+                << L"错误：插件初始化在 15 秒内未返回。\n";
+        } else {
+            std::wcerr << L"错误：等待 DLL 初始化线程失败："
+                       << windowsErrorMessage() << L'\n';
+        }
+        return false;
+    }
+
+    DWORD initializeResult = 0;
+    if (!GetExitCodeThread(
+            initializeThread.get(), &initializeResult)) {
+        std::wcerr << L"错误：无法读取 DLL 初始化结果："
+                   << windowsErrorMessage() << L'\n';
+        return false;
+    }
+    if (!initializeResult) {
+        std::wcerr << L"错误：DLL 显式初始化失败。\n";
+        return false;
+    }
+
+    std::wcout << L"DLL 加载成功，已启动后台初始化（TID "
+               << initializeThreadId << L"）。\n";
+    return true;
+}
 }
 }
