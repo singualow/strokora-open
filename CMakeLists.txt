@@ -27,3 +27,50 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+set(GUGU_GAME_MANAGED_DIR "$ENV{GUGU_GAME_MANAGED_DIR}" CACHE PATH "Draw & Guess Managed directory")
+if(NOT GUGU_GAME_MANAGED_DIR)
+    get_filename_component(steam "[HKEY_CURRENT_USER\\Software\\Valve\\Steam;SteamPath]" ABSOLUTE)
+    set(roots "${steam}" "C:/Program Files (x86)/Steam")
+    if(EXISTS "${steam}/steamapps/libraryfolders.vdf")
+        file(STRINGS "${steam}/steamapps/libraryfolders.vdf" entries REGEX "\"path\"")
+        foreach(entry IN LISTS entries)
+            string(REGEX MATCH "\"path\"[ \t]+\"([^\"]+)\"" match "${entry}")
+            file(TO_CMAKE_PATH "${CMAKE_MATCH_1}" root)
+            list(APPEND roots "${root}")
+        endforeach()
+    endif()
+    foreach(root IN LISTS roots)
+        set(candidate "${root}/steamapps/common/Draw & Guess/beta/Draw&Guess_Data/Managed")
+        if(EXISTS "${candidate}/Assembly-CSharp.dll")
+            set(GUGU_GAME_MANAGED_DIR "${candidate}")
+            break()
+        endif()
+    endforeach()
+endif()
+set(STROKORA_GAME_BRIDGE_OUTPUT_DIR "${CMAKE_BINARY_DIR}/game_bridge")
+set(STROKORA_GAME_BRIDGE_DLL
+    "${STROKORA_GAME_BRIDGE_OUTPUT_DIR}/Strokora.GameBridge.dll")
+set(STROKORA_GAME_BRIDGE_MANAGED_DEPENDENCIES
+    "${GUGU_GAME_MANAGED_DIR}/protobuf-net.dll"
+    "${GUGU_GAME_MANAGED_DIR}/Newtonsoft.Json.dll"
+    "${GUGU_GAME_MANAGED_DIR}/Assembly-CSharp.dll"
+    "${GUGU_GAME_MANAGED_DIR}/AcureExtensions.dll"
+    "${GUGU_GAME_MANAGED_DIR}/DGHazelCommon.dll"
+    "${GUGU_GAME_MANAGED_DIR}/ShapesRuntime.dll"
+    "${GUGU_GAME_MANAGED_DIR}/Unity.RenderPipelines.Core.Runtime.dll"
+    "${GUGU_GAME_MANAGED_DIR}/Unity.RenderPipelines.Universal.Runtime.dll"
+    "${GUGU_GAME_MANAGED_DIR}/Unity.TextMeshPro.dll"
+    "${GUGU_GAME_MANAGED_DIR}/Unity.InputSystem.dll"
+    "${GUGU_GAME_MANAGED_DIR}/UnityEngine.CoreModule.dll"
+    "${GUGU_GAME_MANAGED_DIR}/UnityEngine.AnimationModule.dll"
+    "${GUGU_GAME_MANAGED_DIR}/UnityEngine.ImageConversionModule.dll"
+    "${GUGU_GAME_MANAGED_DIR}/UnityUIExtensions.dll"
+    "${GUGU_GAME_MANAGED_DIR}/UnityEngine.TextCoreFontEngineModule.dll"
+    "${GUGU_GAME_MANAGED_DIR}/UnityEngine.Physics2DModule.dll"
+    "${GUGU_GAME_MANAGED_DIR}/UnityEngine.UI.dll"
+    "${GUGU_GAME_MANAGED_DIR}/UnityEngine.UIModule.dll")
+foreach(assembly IN LISTS STROKORA_GAME_BRIDGE_MANAGED_DEPENDENCIES)
+    if(NOT EXISTS "${assembly}")
+        message(FATAL_ERROR "Missing ${assembly}. Set GUGU_GAME_MANAGED_DIR to the game Managed directory.")
+    endif()
+endforeach()
