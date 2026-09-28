@@ -103,3 +103,46 @@ string(JOIN "\n"
 file(GENERATE
     OUTPUT "${STROKORA_GAME_BRIDGE_SOURCE_MANIFEST}"
     CONTENT "${STROKORA_GAME_BRIDGE_SOURCE_MANIFEST_CONTENT}\n")
+set(STROKORA_LAUNCHER_ICON
+    "${CMAKE_SOURCE_DIR}/source/resources/launcher.ico")
+set(STROKORA_ICON_RC "${CMAKE_BINARY_DIR}/icon.rc")
+file(TO_CMAKE_PATH "${STROKORA_LAUNCHER_ICON}" STROKORA_ICON_RESOURCE_PATH)
+file(GENERATE
+    OUTPUT "${STROKORA_ICON_RC}"
+    CONTENT "#pragma code_page(65001)\n#include \"resources/resources.h\"\n\nSTROKORA_RESOURCE_LAUNCHER_ICON ICON \"${STROKORA_ICON_RESOURCE_PATH}\"\n")
+set_source_files_properties("${STROKORA_ICON_RC}" PROPERTIES
+    OBJECT_DEPENDS "${STROKORA_LAUNCHER_ICON};${CMAKE_SOURCE_DIR}/source/resources/resources.h")
+add_custom_command(
+    OUTPUT "${STROKORA_GAME_BRIDGE_DLL}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "${STROKORA_GAME_BRIDGE_OUTPUT_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E env
+        "DOTNET_CLI_UI_LANGUAGE=en-US"
+        "VSLANG=1033"
+        dotnet build
+        "${CMAKE_SOURCE_DIR}/source/runtime/game/managed/bridge.csproj"
+        --configuration Release
+        --output "${STROKORA_GAME_BRIDGE_OUTPUT_DIR}"
+        "-p:StrokoraGameManagedDir=${GUGU_GAME_MANAGED_DIR}"
+        "-p:BaseIntermediateOutputPath=${STROKORA_GAME_BRIDGE_OUTPUT_DIR}/obj/"
+        "-p:MSBuildProjectExtensionsPath=${STROKORA_GAME_BRIDGE_OUTPUT_DIR}/obj/"
+    DEPENDS
+        "${CMAKE_SOURCE_DIR}/source/runtime/game/managed/bridge.csproj"
+        "${STROKORA_LAUNCHER_ICON}"
+        "${STROKORA_GAME_BRIDGE_SOURCE_MANIFEST}"
+        ${STROKORA_GAME_BRIDGE_SOURCES}
+        ${STROKORA_GAME_BRIDGE_MANAGED_DEPENDENCIES}
+    VERBATIM
+    COMMENT "Building embedded Strokora.GameBridge"
+)
+add_custom_target(
+    GuguGameBridge
+    DEPENDS "${STROKORA_GAME_BRIDGE_DLL}")
+
+file(
+    TO_CMAKE_PATH
+    "${STROKORA_GAME_BRIDGE_DLL}"
+    STROKORA_GAME_BRIDGE_DLL_RESOURCE_PATH)
+file(GENERATE
+    OUTPUT "${CMAKE_BINARY_DIR}/game_bridge.rc"
+    CONTENT "#pragma code_page(65001)\n#include \"resources/resources.h\"\n\nSTROKORA_RESOURCE_GAME_BRIDGE_ASSEMBLY RCDATA \"${STROKORA_GAME_BRIDGE_DLL_RESOURCE_PATH}\"\n")
