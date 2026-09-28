@@ -146,3 +146,29 @@ file(
 file(GENERATE
     OUTPUT "${CMAKE_BINARY_DIR}/game_bridge.rc"
     CONTENT "#pragma code_page(65001)\n#include \"resources/resources.h\"\n\nSTROKORA_RESOURCE_GAME_BRIDGE_ASSEMBLY RCDATA \"${STROKORA_GAME_BRIDGE_DLL_RESOURCE_PATH}\"\n")
+set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/reliance/imgui)
+
+set(IMGUI_SOURCES
+    ${IMGUI_DIR}/imgui.cpp
+    ${IMGUI_DIR}/imgui_draw.cpp
+    ${IMGUI_DIR}/imgui_tables.cpp
+    ${IMGUI_DIR}/imgui_widgets.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
+)
+
+set(DETOURS_DIR ${CMAKE_SOURCE_DIR}/reliance/detours)
+add_library(GuguDetours STATIC EXCLUDE_FROM_ALL
+    ${DETOURS_DIR}/src/detours.cpp
+    ${DETOURS_DIR}/src/disasm.cpp
+    ${DETOURS_DIR}/src/modules.cpp
+)
+target_include_directories(GuguDetours PUBLIC
+    ${DETOURS_DIR}/src
+)
+target_compile_definitions(GuguDetours PRIVATE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    DETOUR_DEBUG=0
+)
+
