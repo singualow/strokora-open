@@ -177,4 +177,136 @@ Core::Result ModuleManager::registerFactories(
               std::to_string(isolatedFailures) +
               " module factory failure(s) isolated");
 }
+
+
+void ModuleManager::registerSettings(Record& record) {
+    const auto definitions = record.module->settings();
+    if (definitions.size() > 64) throw std::logic_error("too many module settings");
+    const std::string prefix = "STROKORA_PluginConfig_" + std::string(record.manifest.id.name()) + ".";
+    for (const auto& definition : definitions) {
+        const bool legacyLayerCollapse = record.manifest.id == Core::ModuleIds::ConNativeLayers &&
+            definition.id == NativeLayerSettings::ConCollapsed.id && definition.type == Core::SettingType::Boolean &&
+            definition.storageKey == NativeLayerSettings::ConCollapsedStorageKey;
+        if (definition.owner != record.manifest.id || definition.id.value == 0 ||
+            definition.label.empty() || !definition.accepts(definition.defaultValue) ||
+            definition.minimum > definition.maximum ||
+            (definition.type == Core::SettingType::Boolean && (definition.minimum != 0 || definition.maximum != 1)) ||
+            (definition.storage != Core::SettingStorage::Persistent && definition.storage != Core::SettingStorage::Session) ||
+            (definition.storage == Core::SettingStorage::Persistent &&
+                (record.manifest.persistence != Core::PersistencePolicy::Persistent ||
+                 (!legacyLayerCollapse && (definition.storageKey.size() <= prefix.size() || definition.storageKey.substr(0, prefix.size()) != prefix)))) ||
+            (definition.storage == Core::SettingStorage::Session && !definition.storageKey.empty())) {
+            throw std::logic_error("invalid setting owner, type, default or storage policy");
+        }
+        for (const auto& existing : record.settings.values) {
+            if (existing.definition.id == definition.id ||
+                (!definition.storageKey.empty() && existing.definition.storageKey == definition.storageKey))
+                throw std::logic_error("duplicate setting ID or storage key");
+        }
+        record.settings.values.push_back({definition, definition.defaultValue});
+    }
+}
+
+Core::SettingsSnapshot ModuleManager::settings(Core::ModuleId id) const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    const auto* record = findLocked(id);
+    if (!record) return {};
+    auto snapshot = record->settings;
+    const bool available = _phase == Phase::Running && record->module &&
+        (record->state == Core::ModuleState::Disabled || record->state == Core::ModuleState::Enabled);
+    for (auto& value : snapshot.values) {
+        value.editable = available && !value.pending;
+        if (!available && value.error.empty()) value.error = record->error.empty() ? "设置尚未就绪" : record->error;
+    }
+    return snapshot;
+}
+
+Core::Result ModuleManager::requestSetting(Core::ModuleId id, Core::SettingId key, Core::SettingValue value) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    auto* record = findLocked(id);
+    if (_phase != Phase::Running || !record || !record->module ||
+        (record->state != Core::ModuleState::Disabled && record->state != Core::ModuleState::Enabled))
+        return Core::Result::failure("module is unavailable");
+    for (auto& setting : record->settings.values) {
+        if (setting.definition.id != key) continue;
+        if (!setting.definition.accepts(value)) return Core::Result::failure("invalid setting type or range");
+        if (setting.pending) return Core::Result::failure("setting already has a pending request");
+        if (_pendingSettings.size() >= 64) return Core::Result::failure("setting request queue is full");
+        _pendingSettings.push_back({id, key, std::move(value)});
+        setting.pending = true;
+        setting.error.clear();
+        ++record->settings.revision;
+        return Core::Result::ok("setting queued on the game main thread");
+    }
+    return Core::Result::failure("setting does not belong to module");
+}
+
+void ModuleManager::setSettingObserver(SettingObserver observer) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _settingObserver = std::move(observer);
+}
+
+void ModuleManager::drainSettings() {
+    std::vector<PendingSetting> requests;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        requests.swap(_pendingSettings);
+    }
+    for (const auto& request : requests) {
+        DispatchLease lease = [this, &request] {
+            std::lock_guard<std::mutex> lock(_mutex);
+            auto* record = findLocked(request.owner);
+            if (_phase != Phase::Running || !record || !record->module ||
+                (record->state != Core::ModuleState::Disabled && record->state != Core::ModuleState::Enabled))
+                return DispatchLease{};
+            DispatchLease lease(*this, {record});
+            ++_activeDispatches;
+            return lease;
+        }();
+        Core::Result result = Core::Result::failure("module is unavailable");
+        if (!lease.records().empty()) {
+            auto& record = *lease.records().front();
+            bool canceled = false;
+            try { result = record.module->applySetting(request.key, request.value); }
+            catch (const std::system_error& error) {
+                canceled = error.code() == std::errc::operation_canceled;
+                result = Core::Result::failure(error.what());
+            }
+            catch (const std::exception& error) { result = Core::Result::failure(error.what()); }
+            catch (...) { result = Core::Result::failure("unknown setting exception"); }
+            if (!result && !canceled) markFault(record, "setting", result.message.c_str());
+        }
+        Core::SettingDefinition definition;
+        SettingObserver observer;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            auto* record = findLocked(request.owner);
+            if (!record) continue;
+            for (auto& setting : record->settings.values) {
+                if (setting.definition.id != request.key) continue;
+                definition = setting.definition;
+                if (result) setting.value = request.value;
+                setting.error = result ? std::string{} : result.message;
+                ++record->settings.revision;
+            }
+            observer = _settingObserver;
+        }
+        if (result && observer) {
+            try { result = observer(definition, request.value); }
+            catch (const std::exception& error) { result = Core::Result::failure(error.what()); }
+            catch (...) { result = Core::Result::failure("unknown setting persistence exception"); }
+        }
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            auto* record = findLocked(request.owner);
+            if (!record) continue;
+            for (auto& setting : record->settings.values) {
+                if (setting.definition.id != request.key) continue;
+                setting.pending = false;
+                if (!result) setting.error = result.message;
+                ++record->settings.revision;
+            }
+        }
+    }
+}
 }
