@@ -532,4 +532,58 @@ bool ModuleManager::isEnabled(Core::ModuleId id) const {
     const Record* record = findLocked(id);
     return record && record->state == Core::ModuleState::Enabled;
 }
+
+void ModuleManager::reportFault(Core::ModuleId id, std::string message) {
+    Record* record = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        record = findLocked(id);
+    }
+    if (!record)
+        return;
+    markFault(*record, "hook callback", message.c_str());
+}
+
+void ModuleManager::tick(const Core::ModuleTick& event) {
+    for (const PendingEnable& request : takePending())
+        setEnabled(request.id, request.enabled);
+    drainFaultCleanup();
+
+    DispatchLease lease = beginDispatch();
+    for (Record* record : lease.records()) {
+        try {
+            record->module->tick(event);
+        } catch (const std::exception& error) {
+            markFault(*record, "tick", error.what());
+        } catch (...) {
+            markFault(*record, "tick", "unknown exception");
+        }
+    }
+}
+
+void ModuleManager::present() {
+    DispatchLease lease = beginDispatch();
+    for (Record* record : lease.records()) {
+        try {
+            record->module->present();
+        } catch (const std::exception& error) {
+            markFault(*record, "present", error.what());
+        } catch (...) {
+            markFault(*record, "present", "unknown exception");
+        }
+    }
+}
+
+void ModuleManager::overlay() {
+    DispatchLease lease = beginDispatch();
+    for (Record* record : lease.records()) {
+        try {
+            record->module->overlay();
+        } catch (const std::exception& error) {
+            markFault(*record, "overlay", error.what());
+        } catch (...) {
+            markFault(*record, "overlay", "unknown exception");
+        }
+    }
+}
 }
