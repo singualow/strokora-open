@@ -681,4 +681,81 @@ std::vector<Core::ModuleStatus> ModuleManager::statuses() const {
     }
     return result;
 }
+
+void ModuleManager::prepareShutdown() noexcept {
+    std::vector<Record*> records;
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        if (_phase == Phase::ShuttingDown || _phase == Phase::Stopped)
+            return;
+        _phase = Phase::ShuttingDown;
+        _dispatchDrained.wait(lock, [this] { return _activeDispatches == 0; });
+        _pendingSettings.clear();
+        for (auto& record : _records) {
+            for (auto& setting : record->settings.values) {
+                if (!setting.pending) continue;
+                setting.pending = false;
+                setting.error = "setting request cancelled by shutdown";
+                ++record->settings.revision;
+            }
+        }
+        records.reserve(_records.size());
+        for (const auto& record : _records)
+            records.push_back(record.get());
+    }
+    for (auto iterator = records.rbegin(); iterator != records.rend(); ++iterator) {
+        if (!(*iterator)->module)
+            continue;
+        try { (*iterator)->module->prepareShutdown(); } catch (...) {}
+    }
+}
+
+void ModuleManager::shutdown() {
+    prepareShutdown();
+    std::vector<Record*> records;
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        _dispatchDrained.wait(lock, [this] { return _activeDispatches == 0; });
+        for (const auto& record : _records)
+            records.push_back(record.get());
+        _pending.clear();
+    }
+
+    for (auto iterator = records.rbegin(); iterator != records.rend(); ++iterator) {
+        Record& record = **iterator;
+        if (!record.module)
+            continue;
+        const bool shouldDisable =
+            record.state == Core::ModuleState::Enabled || record.needsFaultDisable;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            record.state = Core::ModuleState::ShuttingDown;
+        }
+        if (shouldDisable) {
+            constexpr int ConShutdownDisableAttempts = 3;
+            for (int attempt = 0;
+                 attempt < ConShutdownDisableAttempts;
+                 ++attempt) {
+                Core::Result result;
+                try {
+                    result = record.module->disable();
+                } catch (const std::exception& error) {
+                    result = Core::Result::failure(error.what());
+                } catch (...) {
+                    result = Core::Result::failure(
+                        "unknown shutdown disable exception");
+                }
+                if (result)
+                    break;
+            }
+        }
+        try { record.module->shutdown(); } catch (...) {}
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            record.state = Core::ModuleState::Stopped;
+        }
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+    _phase = Phase::Stopped;
+}
 }
