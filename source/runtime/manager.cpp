@@ -586,4 +586,99 @@ void ModuleManager::overlay() {
         }
     }
 }
+
+Core::Result ModuleManager::configChanged(
+    Core::ModuleId id,
+    ConfigKey key,
+    bool value) {
+    DispatchLease lease = [this, id] {
+        std::lock_guard<std::mutex> lock(_mutex);
+        Record* record = findLocked(id);
+        if (_phase != Phase::Running || !record || !record->module ||
+            (record->state != Core::ModuleState::Disabled &&
+             record->state != Core::ModuleState::Enabled)) {
+            return DispatchLease{};
+        }
+        DispatchLease lease(*this, {record});
+        ++_activeDispatches;
+        return lease;
+    }();
+    if (lease.records().empty())
+        return Core::Result::failure("module is unavailable");
+    Record* record = lease.records().front();
+    auto* module = dynamic_cast<GameModule*>(record->module.get());
+    if (!module)
+        return Core::Result::failure("module has no configurable value");
+    try {
+        const Core::Result result = module->configChanged(key, value);
+        if (!result)
+            markFault(*record, "config", result.message.c_str());
+        return result;
+    } catch (const std::exception& error) {
+        markFault(*record, "config", error.what());
+        return Core::Result::failure(error.what());
+    } catch (...) {
+        markFault(*record, "config", "unknown exception");
+        return Core::Result::failure("unknown config exception");
+    }
+}
+
+Core::Result ModuleManager::integerConfigChanged(
+    Core::ModuleId id,
+    ConfigKey key,
+    int value) {
+    DispatchLease lease = [this, id] {
+        std::lock_guard<std::mutex> lock(_mutex);
+        Record* record = findLocked(id);
+        if (_phase != Phase::Running || !record || !record->module ||
+            (record->state != Core::ModuleState::Disabled &&
+             record->state != Core::ModuleState::Enabled)) {
+            return DispatchLease{};
+        }
+        DispatchLease lease(*this, {record});
+        ++_activeDispatches;
+        return lease;
+    }();
+    if (lease.records().empty())
+        return Core::Result::failure("module is unavailable");
+    Record* record = lease.records().front();
+    auto* module = dynamic_cast<GameModule*>(record->module.get());
+    if (!module)
+        return Core::Result::failure("module has no integer configurable value");
+    try {
+        const Core::Result result =
+            module->integerConfigChanged(key, value);
+        if (!result)
+            markFault(*record, "integer config", result.message.c_str());
+        return result;
+    } catch (const std::exception& error) {
+        markFault(*record, "integer config", error.what());
+        return Core::Result::failure(error.what());
+    } catch (...) {
+        markFault(*record, "integer config", "unknown exception");
+        return Core::Result::failure("unknown integer config exception");
+    }
+}
+
+
+std::optional<Core::ModuleStatus> ModuleManager::status(Core::ModuleId id) const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    const Record* record = findLocked(id);
+    if (!record)
+        return std::nullopt;
+    return Core::ModuleStatus{record->manifest, record->state, record->error};
+}
+
+std::vector<Core::ModuleStatus> ModuleManager::statuses() const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::vector<Core::ModuleStatus> result;
+    result.reserve(_records.size());
+    for (const auto& record : _records) {
+        result.push_back({
+            record->manifest,
+            record->state,
+            record->error});
+    }
+    return result;
+}
 }
