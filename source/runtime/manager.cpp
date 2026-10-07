@@ -427,4 +427,109 @@ Core::Result ModuleManager::initialize(
               std::to_string(isolatedFailures) +
               " module initialization failure(s) isolated");
 }
+
+Core::Result ModuleManager::applyEnabled(Record& record, bool isEnabled) {
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (!record.module ||
+            record.state == Core::ModuleState::Unavailable ||
+            record.state == Core::ModuleState::Faulted) {
+            return Core::Result::failure("module is unavailable");
+        }
+        if (record.state == (isEnabled
+                ? Core::ModuleState::Enabled
+                : Core::ModuleState::Disabled)) {
+            return Core::Result::ok();
+        }
+        record.state = isEnabled
+            ? Core::ModuleState::Enabling
+            : Core::ModuleState::Disabling;
+        ++_activeDispatches;
+    }
+
+    if (!isEnabled) {
+        std::unique_lock<std::mutex> lock(_mutex);
+        _dispatchDrained.wait(lock, [this] { return _activeDispatches == 1; });
+        lock.unlock();
+        if (_hooks)
+            _hooks->waitForOwner(record.manifest.id);
+    }
+
+    Core::Result result;
+    try {
+        result = isEnabled
+            ? record.module->enable()
+            : record.module->disable();
+    } catch (const std::exception& error) {
+        result = Core::Result::failure(error.what());
+    } catch (...) {
+        result = Core::Result::failure("unknown lifecycle exception");
+    }
+
+    StateObserver observer;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (result) {
+            record.state = isEnabled
+                ? Core::ModuleState::Enabled
+                : Core::ModuleState::Disabled;
+            record.error.clear();
+            observer = _stateObserver;
+        } else {
+            record.state = Core::ModuleState::Faulted;
+            record.needsFaultDisable = true;
+            record.error = callbackFailure(
+                isEnabled ? "enable" : "disable",
+                result.message.c_str());
+        }
+        if (_activeDispatches != 0)
+            --_activeDispatches;
+        if (_activeDispatches <= 1)
+            _dispatchDrained.notify_all();
+    }
+    if (!result) {
+        try { record.module->suspendAfterFault(); } catch (...) {}
+    } else if (observer) {
+        observer(record.manifest, isEnabled);
+    }
+    return result;
+}
+
+Core::Result ModuleManager::setEnabled(Core::ModuleId id, bool isEnabled) {
+    Record* record = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_phase != Phase::Running)
+            return Core::Result::failure("module runtime is not running");
+        record = findLocked(id);
+        if (!record)
+            return Core::Result::failure("unknown module ID");
+        if (record->manifest.activation != Core::ActivationPolicy::Toggle)
+            return Core::Result::failure("module does not expose a toggle");
+    }
+    return applyEnabled(*record, isEnabled);
+}
+
+Core::Result ModuleManager::requestEnabled(Core::ModuleId id, bool isEnabled) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_phase != Phase::Running)
+        return Core::Result::failure("module runtime is not running");
+    const Record* record = findLocked(id);
+    if (!record || record->manifest.activation != Core::ActivationPolicy::Toggle)
+        return Core::Result::failure("module does not expose a toggle");
+    const auto match = std::find_if(
+        _pending.begin(), _pending.end(),
+        [id](const PendingEnable& pending) { return pending.id == id; });
+    if (match == _pending.end())
+        _pending.push_back({id, isEnabled});
+    else
+        match->enabled = isEnabled;
+    return Core::Result::ok();
+}
+
+bool ModuleManager::isEnabled(Core::ModuleId id) const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    const Record* record = findLocked(id);
+    return record && record->state == Core::ModuleState::Enabled;
+}
 }
