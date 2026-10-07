@@ -309,4 +309,122 @@ void ModuleManager::drainSettings() {
         }
     }
 }
+
+Core::Result ModuleManager::initialize(
+    const EnabledResolver& enabledResolver, const SettingLoader& settingLoader, const BindingValidator& bindingValidator,
+    const HookValidator& hookValidator) {
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_phase != Phase::Collecting)
+            return Core::Result::failure("module runtime already initialized");
+        _phase = Phase::Initializing;
+        ++_activeDispatches;
+    }
+
+    std::size_t isolatedFailures = 0;
+    for (const auto& owned : _records) {
+        Record& record = *owned;
+        if (!record.module)
+            continue;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (_phase != Phase::Initializing)
+                break;
+            record.state = Core::ModuleState::Initializing;
+            record.error.clear();
+        }
+
+        Core::Result result;
+        try {
+            if (bindingValidator) result = bindingValidator(static_cast<Capability>(record.manifest.requirements));
+            if (result) result = record.module->initialize();
+            if (result && hookValidator) result = hookValidator(record.manifest.id);
+            if (result) {
+                for (auto& setting : record.settings.values) {
+                    const auto value = settingLoader ? settingLoader(setting.definition) : setting.definition.defaultValue;
+                    if (!setting.definition.accepts(value)) {
+                        result = Core::Result::failure("invalid restored setting type or range");
+                        break;
+                    }
+                    result = record.module->applySetting(setting.definition.id, value);
+                    if (!result) break;
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    setting.value = value;
+                    ++record.settings.revision;
+                }
+            }
+        } catch (const std::exception& error) {
+            result = Core::Result::failure(error.what());
+        } catch (...) {
+            result = Core::Result::failure("unknown initialize exception");
+        }
+        if (!result) {
+            std::lock_guard<std::mutex> lock(_mutex);
+            record.state = Core::ModuleState::Unavailable;
+            record.error = callbackFailure("initialize", result.message.c_str());
+            ++isolatedFailures;
+            continue;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            record.state = Core::ModuleState::Disabled;
+        }
+        bool shouldEnable =
+            record.manifest.activation == Core::ActivationPolicy::Automatic;
+        if (!shouldEnable &&
+            record.manifest.activation == Core::ActivationPolicy::Toggle &&
+            enabledResolver) {
+            try {
+                shouldEnable = enabledResolver(record.manifest);
+            } catch (const std::exception& error) {
+                std::lock_guard<std::mutex> lock(_mutex);
+                record.state = Core::ModuleState::Unavailable;
+                record.error = callbackFailure(
+                    "enabled-state restore", error.what());
+                ++isolatedFailures;
+                continue;
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(_mutex);
+                record.state = Core::ModuleState::Unavailable;
+                record.error = callbackFailure(
+                    "enabled-state restore", "unknown exception");
+                ++isolatedFailures;
+                continue;
+            }
+        }
+        if (shouldEnable && !applyEnabled(record, true))
+            ++isolatedFailures;
+    }
+
+    if (_hooks) {
+        for (const auto& record : _records) {
+            bool available = false;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                available = record->state == Core::ModuleState::Disabled || record->state == Core::ModuleState::Enabled;
+            }
+            if (!available) _hooks->clear(record->manifest.id);
+        }
+    }
+
+    bool wasInterrupted = false;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        wasInterrupted = _phase != Phase::Initializing;
+        if (!wasInterrupted)
+            _phase = Phase::Running;
+        if (_activeDispatches != 0)
+            --_activeDispatches;
+        if (_activeDispatches <= 1)
+            _dispatchDrained.notify_all();
+    }
+    if (wasInterrupted)
+        return Core::Result::failure("module initialization was interrupted");
+    return isolatedFailures == 0
+        ? Core::Result::ok()
+        : Core::Result::ok(
+              std::to_string(isolatedFailures) +
+              " module initialization failure(s) isolated");
+}
 }
