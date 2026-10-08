@@ -160,4 +160,114 @@ void PersistenceService::initialize(Backend backend) {
     _forceFlush = false;
     _isShuttingDown = false;
 }
+
+Core::SettingValue PersistenceService::loadSetting(const Core::SettingDefinition& setting) const {
+    if (setting.storage == Core::SettingStorage::Session) return setting.defaultValue;
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (setting.type == Core::SettingType::Boolean) {
+        const int fallback = std::get<bool>(setting.defaultValue) ? 1 : 0;
+        return loadIntLocked(setting.storageKey, fallback) != 0;
+    }
+    const int fallback = std::get<int>(setting.defaultValue);
+    return std::clamp(loadIntLocked(setting.storageKey, fallback), setting.minimum, setting.maximum);
+}
+
+Core::Result PersistenceService::storeSetting(const Core::SettingDefinition& setting, const Core::SettingValue& value) {
+    if (!setting.accepts(value)) return Core::Result::failure("invalid setting type or range");
+    if (setting.storage == Core::SettingStorage::Session) return Core::Result::ok();
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_isShuttingDown) return Core::Result::failure("settings storage is shutting down");
+    queueIntLocked(std::string(setting.storageKey), setting.type == Core::SettingType::Boolean
+        ? (std::get<bool>(value) ? 1 : 0) : std::get<int>(value));
+    return Core::Result::ok();
+}
+
+bool PersistenceService::initialEnabled(const Core::ModuleDescriptor& manifest) {
+    if (manifest.activation == Core::ActivationPolicy::Automatic)
+        return true;
+
+    std::lock_guard<std::mutex> lock(_mutex);
+    switch (manifest.persistence) {
+    case Core::PersistencePolicy::Persistent:
+        return loadIntLocked(
+                   moduleStorageKey(manifest.id),
+                   manifest.defaultEnabled ? 1 : 0) != 0;
+    case Core::PersistencePolicy::NativeGameSetting:
+        return manifest.id == Core::ModuleIds::ConRoomPrivacy
+            ? loadIntLocked(
+                  ConNativeRoomPrivacy,
+                  manifest.defaultEnabled ? 1 : 0) != 0
+            : manifest.defaultEnabled;
+    case Core::PersistencePolicy::None:
+    case Core::PersistencePolicy::SessionOnly:
+        return manifest.defaultEnabled;
+    }
+    return manifest.defaultEnabled;
+}
+
+void PersistenceService::moduleStateChanged(
+    const Core::ModuleDescriptor& manifest,
+    bool enabled) {
+    if (manifest.persistence != Core::PersistencePolicy::Persistent)
+        return;
+    std::lock_guard<std::mutex> lock(_mutex);
+    queueIntLocked(moduleStorageKey(manifest.id), enabled ? 1 : 0);
+}
+
+std::optional<bool> PersistenceService::config(
+    Core::ModuleId id,
+    ConfigKey key) const {
+    if (!booleanConfigBelongsTo(id, key))
+        return std::nullopt;
+    const std::size_t index = booleanConfigIndex(key);
+    if (index >= _booleanConfig.size())
+        return std::nullopt;
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _booleanConfig[index];
+}
+
+Core::Result PersistenceService::setConfig(
+    Core::ModuleId id,
+    ConfigKey key,
+    bool value) {
+    if (!booleanConfigBelongsTo(id, key))
+        return Core::Result::failure("config key does not belong to module");
+    const std::size_t index = booleanConfigIndex(key);
+    if (index >= _booleanConfig.size())
+        return Core::Result::failure("unknown config key");
+
+    std::lock_guard<std::mutex> lock(_mutex);
+    _booleanConfig[index] = value;
+    queueIntLocked(std::string(configStorageKey(key)), value ? 1 : 0);
+    return Core::Result::ok();
+}
+
+std::optional<int> PersistenceService::integerConfig(
+    Core::ModuleId id,
+    ConfigKey key) const {
+    if (!integerConfigBelongsTo(id, key))
+        return std::nullopt;
+    const std::size_t index = integerConfigIndex(key);
+    if (index >= _integerConfig.size())
+        return std::nullopt;
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _integerConfig[index];
+}
+
+Core::Result PersistenceService::setIntegerConfig(
+    Core::ModuleId id,
+    ConfigKey key,
+    int value) {
+    if (!integerConfigBelongsTo(id, key))
+        return Core::Result::failure("config key does not belong to module");
+    const std::size_t index = integerConfigIndex(key);
+    if (index >= _integerConfig.size())
+        return Core::Result::failure("unknown config key");
+
+    const int normalized = normalizeIntegerConfig(key, value);
+    std::lock_guard<std::mutex> lock(_mutex);
+    _integerConfig[index] = normalized;
+    queueIntLocked(std::string(configStorageKey(key)), normalized);
+    return Core::Result::ok();
+}
 }
