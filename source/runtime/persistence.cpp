@@ -270,4 +270,79 @@ Core::Result PersistenceService::setIntegerConfig(
     queueIntLocked(std::string(configStorageKey(key)), normalized);
     return Core::Result::ok();
 }
+
+ShortcutBinding PersistenceService::binding(
+    ShortcutId id) const noexcept {
+    const auto index = static_cast<std::size_t>(id);
+    if (index >= ConShortcutCount)
+        return {};
+    try {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _shortcuts[index];
+    } catch (...) {
+        return ConDefaultShortcutBindings[index];
+    }
+}
+
+ShortcutSnapshot PersistenceService::shortcutSnapshot() const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    ShortcutSnapshot result;
+    result.bindings = _shortcuts;
+    result.gameBindings = _gameShortcuts;
+    result.areGameBindingsAvailable = _areGameShortcutsAvailable;
+    return result;
+}
+
+Core::Result PersistenceService::setShortcut(
+    ShortcutId id,
+    ShortcutBinding value) {
+    if (!isValidShortcutBinding(id, value)) {
+        return Core::Result::failure(
+            "快捷键无效，1–9 为固定图层快捷键，且该操作不支持组合键");
+    }
+    const auto index = static_cast<std::size_t>(id);
+    std::lock_guard<std::mutex> lock(_mutex);
+    _shortcuts[index] = value;
+    queueIntLocked(shortcutStorageKey(id), encodedShortcut(value));
+    return Core::Result::ok();
+}
+
+Core::Result PersistenceService::resetShortcuts() {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _shortcuts = ConDefaultShortcutBindings;
+    for (std::size_t index = 0; index < ConShortcutCount; ++index) {
+        const auto id = static_cast<ShortcutId>(index);
+        queueIntLocked(
+            shortcutStorageKey(id),
+            encodedShortcut(_shortcuts[index]));
+    }
+    return Core::Result::ok();
+}
+
+void PersistenceService::updateGameShortcuts(ShortcutSnapshot snapshot) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _gameShortcuts = std::move(snapshot.gameBindings);
+    _areGameShortcutsAvailable = snapshot.areGameBindingsAvailable;
+}
+
+bool PersistenceService::gameShortcutMatches(
+    std::uint8_t action,
+    ShortcutBinding pluginBinding) const noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (!_areGameShortcutsAvailable)
+            return false;
+        return std::any_of(
+            _gameShortcuts.begin(),
+            _gameShortcuts.end(),
+            [action, pluginBinding](const GameShortcutBinding& game) {
+                return game.action == action &&
+                    gameShortcutKeysEquivalent(
+                        pluginBinding.key,
+                        game.binding.key);
+            });
+    } catch (...) {
+        return false;
+    }
+}
 }
