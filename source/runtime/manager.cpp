@@ -758,4 +758,127 @@ void ModuleManager::shutdown() {
     std::lock_guard<std::mutex> lock(_mutex);
     _phase = Phase::Stopped;
 }
+
+void ModuleManager::setStateObserver(StateObserver observer) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _stateObserver = std::move(observer);
+}
+
+ModuleManager::Record* ModuleManager::findLocked(Core::ModuleId id) {
+    const auto match = std::find_if(
+        _records.begin(), _records.end(),
+        [id](const auto& record) { return record->manifest.id == id; });
+    return match == _records.end() ? nullptr : match->get();
+}
+
+const ModuleManager::Record* ModuleManager::findLocked(Core::ModuleId id) const {
+    const auto match = std::find_if(
+        _records.begin(), _records.end(),
+        [id](const auto& record) { return record->manifest.id == id; });
+    return match == _records.end() ? nullptr : match->get();
+}
+
+ModuleManager::DispatchLease ModuleManager::beginDispatch() {
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_phase != Phase::Running)
+        return {};
+    std::vector<Record*> records;
+    for (const auto& record : _records) {
+        if (record->module && record->state == Core::ModuleState::Enabled)
+            records.push_back(record.get());
+    }
+    ++_activeDispatches;
+    return DispatchLease(*this, std::move(records));
+}
+
+void ModuleManager::endDispatch() noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_activeDispatches != 0)
+            --_activeDispatches;
+        if (_activeDispatches <= 1)
+            _dispatchDrained.notify_all();
+    } catch (...) {}
+}
+
+void ModuleManager::markFault(
+    Record& record,
+    const char* callback,
+    const char* detail) noexcept {
+    bool suspend = false;
+    try {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (record.state != Core::ModuleState::Faulted &&
+            record.state != Core::ModuleState::Unavailable &&
+            record.state != Core::ModuleState::Stopped) {
+            record.needsFaultDisable =
+                record.state == Core::ModuleState::Enabled;
+            record.state = Core::ModuleState::Faulted;
+            record.error = callbackFailure(callback, detail);
+            suspend = true;
+        }
+    } catch (...) { return; }
+    if (suspend) {
+        try { record.module->suspendAfterFault(); } catch (...) {}
+    }
+}
+
+void ModuleManager::drainFaultCleanup() {
+    std::vector<std::pair<Record*, Core::Result>> results;
+    std::optional<DispatchLease> lease;
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        std::vector<Record*> records;
+        for (const auto& record : _records) {
+            if (record->state == Core::ModuleState::Faulted &&
+                record->needsFaultDisable) {
+                records.push_back(record.get());
+            }
+        }
+        if (records.empty())
+            return;
+        _dispatchDrained.wait(lock, [this] { return _activeDispatches == 0; });
+        if (_phase != Phase::Running)
+            return;
+        results.reserve(records.size());
+        lease.emplace(*this, std::move(records));
+        ++_activeDispatches;
+    }
+    for (Record* record : lease->records()) {
+        if (_hooks)
+            _hooks->waitForOwner(record->manifest.id);
+        Core::Result result;
+        try {
+            result = record->module->disable();
+        } catch (const std::exception& error) {
+            result = Core::Result::failure(error.what());
+        } catch (...) {
+            result = Core::Result::failure(
+                "unknown fault cleanup exception");
+        }
+        results.emplace_back(record, std::move(result));
+    }
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (auto& [record, result] : results) {
+            record->needsFaultDisable = !result;
+            if (!result) {
+                record->error = callbackFailure(
+                    "fault cleanup", result.message.c_str());
+            }
+        }
+    }
+    if (_hooks) {
+        for (Record* record : lease->records())
+            _hooks->clear(record->manifest.id);
+    }
+}
+
+std::vector<ModuleManager::PendingEnable> ModuleManager::takePending() {
+    std::lock_guard<std::mutex> lock(_mutex);
+    std::vector<PendingEnable> result;
+    result.swap(_pending);
+    return result;
+}
+
 }
