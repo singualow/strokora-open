@@ -424,4 +424,120 @@ void PersistenceService::saveNativeLayerPanelGeometry(std::uint16_t x,
         std::string(heightKey),
         std::max(1, static_cast<int>(height)));
 }
+
+Core::Result PersistenceService::setRoomPrivacy(bool isHidden) {
+    std::function<bool(bool)> apply;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_isShuttingDown)
+            return Core::Result::ok();
+        apply = _backend.applyRoomPrivacy;
+    }
+    if (!apply)
+        return Core::Result::failure("native room privacy is unavailable");
+
+    bool isApplied = false;
+    try {
+        isApplied = apply(isHidden);
+    } catch (...) {
+        isApplied = false;
+    }
+    if (!isApplied)
+        return Core::Result::failure("native room privacy update failed");
+
+    std::lock_guard<std::mutex> lock(_mutex);
+    queueIntLocked(
+        std::string(ConNativeRoomPrivacy),
+        isHidden ? 1 : 0);
+    _forceFlush = true;
+    return Core::Result::ok();
+}
+
+PersistenceService::DrainResult PersistenceService::drain() {
+    Backend backend;
+    std::map<std::string, PendingWrite> pending;
+    std::map<std::string, PendingWrite> retry;
+    DrainResult result;
+    bool forceFlush = false;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_pending.empty() && !_forceFlush)
+            return {};
+        backend = _backend;
+        pending.swap(_pending);
+        forceFlush = _forceFlush;
+        _forceFlush = false;
+    }
+
+    bool hasSuccessfulMutation = false;
+    for (auto item = pending.begin(); item != pending.end();) {
+        const auto current = item++;
+        const auto& [key, write] = *current;
+        bool succeeded = false;
+        try {
+            switch (write.kind) {
+            case PendingKind::StoreInt:
+                succeeded = backend.storeInt &&
+                    backend.storeInt(key, write.intValue);
+                break;
+            case PendingKind::StoreString:
+                succeeded = backend.storeString &&
+                    backend.storeString(key, write.stringValue);
+                break;
+            }
+        } catch (...) {
+            succeeded = false;
+        }
+        hasSuccessfulMutation = hasSuccessfulMutation || succeeded;
+        if (!succeeded)
+            retry.insert(pending.extract(current));
+    }
+
+    bool didFlush = false;
+    const bool needsFlush = forceFlush || hasSuccessfulMutation;
+    if (needsFlush && backend.flush) {
+        try {
+            didFlush = backend.flush();
+        } catch (...) {
+            didFlush = false;
+        }
+    }
+    if (needsFlush && !didFlush) {
+        retry.merge(pending);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _pending.merge(retry);
+        _forceFlush = _forceFlush || (forceFlush && !didFlush);
+        result.hasPending = !_pending.empty() || _forceFlush;
+    }
+    return result;
+}
+
+void PersistenceService::prepareShutdown() noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _isShuttingDown = true;
+    } catch (...) {}
+}
+
+void PersistenceService::reset() noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _backend = {};
+        for (ConfigKey key : ConBooleanConfigKeys) {
+            _booleanConfig[booleanConfigIndex(key)] =
+                defaultBooleanConfig(key);
+        }
+        _integerConfig = {
+                static_cast<int>(DefaultColorPickFallback)};
+        _shortcuts = ConDefaultShortcutBindings;
+        _gameShortcuts.clear();
+        _areGameShortcutsAvailable = false;
+        _pending.clear();
+        _forceFlush = false;
+        _isShuttingDown = false;
+    } catch (...) {}
+}
 }
