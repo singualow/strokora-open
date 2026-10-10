@@ -345,4 +345,83 @@ bool PersistenceService::gameShortcutMatches(
         return false;
     }
 }
+
+int PersistenceService::loadBrushSlot(int slot, int defaultValue) {
+    defaultValue = std::clamp(defaultValue, 1, 99);
+    if (slot < 0 || slot > 2)
+        return defaultValue;
+    std::lock_guard<std::mutex> lock(_mutex);
+    return std::clamp(
+        loadIntLocked(brushSlotStorageKey(slot), defaultValue),
+        1,
+        99);
+}
+
+void PersistenceService::saveBrushSlot(int slot, int value) {
+    if (slot < 0 || slot > 2)
+        return;
+    std::lock_guard<std::mutex> lock(_mutex);
+    queueIntLocked(
+        brushSlotStorageKey(slot),
+        std::clamp(value, 1, 99));
+}
+
+bool PersistenceService::loadNativeLayerPanelGeometry(std::uint16_t& x,
+    std::uint16_t& y,
+    std::uint16_t& width,
+    std::uint16_t& height) {
+    x = 0;
+    y = 0;
+    width = 0;
+    height = 0;
+
+    const auto positionXKey = ConNativeLayerPositionX;
+    const auto positionYKey = ConNativeLayerPositionY;
+    const auto widthKey = ConNativeLayerWidth;
+    const auto heightKey = ConNativeLayerHeight;
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (!hasKeyLocked(positionXKey) ||
+        !hasKeyLocked(positionYKey) ||
+        !hasKeyLocked(widthKey) ||
+        !hasKeyLocked(heightKey)) {
+        return false;
+    }
+
+    const int storedX = loadIntLocked(positionXKey, 0);
+    const int storedY = loadIntLocked(positionYKey, 0);
+    const int storedWidth = loadIntLocked(widthKey, 0);
+    const int storedHeight = loadIntLocked(heightKey, 0);
+
+    if (storedX < 0 || storedX > ConMaximumCoordinate ||
+        storedY < 0 || storedY > ConMaximumCoordinate ||
+        storedWidth <= 0 || storedWidth > ConMaximumCoordinate ||
+        storedHeight <= 0 || storedHeight > ConMaximumCoordinate) {
+        return false;
+    }
+
+    x = static_cast<std::uint16_t>(storedX);
+    y = static_cast<std::uint16_t>(storedY);
+    width = static_cast<std::uint16_t>(storedWidth);
+    height = static_cast<std::uint16_t>(storedHeight);
+    return true;
+}
+
+void PersistenceService::saveNativeLayerPanelGeometry(std::uint16_t x,
+    std::uint16_t y,
+    std::uint16_t width,
+    std::uint16_t height) {
+    const auto positionXKey = ConNativeLayerPositionX;
+    const auto positionYKey = ConNativeLayerPositionY;
+    const auto widthKey = ConNativeLayerWidth;
+    const auto heightKey = ConNativeLayerHeight;
+    std::lock_guard<std::mutex> lock(_mutex);
+    queueIntLocked(std::string(positionXKey), x);
+    queueIntLocked(std::string(positionYKey), y);
+    queueIntLocked(
+        std::string(widthKey),
+        std::max(1, static_cast<int>(width)));
+    queueIntLocked(
+        std::string(heightKey),
+        std::max(1, static_cast<int>(height)));
+}
 }
