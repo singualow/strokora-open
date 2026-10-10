@@ -540,4 +540,143 @@ void PersistenceService::reset() noexcept {
         _isShuttingDown = false;
     } catch (...) {}
 }
+
+std::string_view PersistenceService::configStorageKey(
+    ConfigKey key) noexcept {
+    switch (key) {
+    case ConfigKey::PenPressureOptimizeStart:
+        return "STROKORA_PluginConfig_pen_pressure.optimize_start";
+    case ConfigKey::PenPressureOptimizeEnd:
+        return "STROKORA_PluginConfig_pen_pressure.optimize_end";
+    case ConfigKey::PenPressureFillEndGap:
+        return "STROKORA_PluginConfig_pen_pressure.fill_end_gap";
+    case ConfigKey::PenPressureIgnoreSingleClick:
+        return "STROKORA_PluginConfig_pen_pressure.ignore_single_click";
+    case ConfigKey::VirtualLayerNumberShortcuts:
+        return "STROKORA_PluginConfig_virtual_layers.number_shortcuts";
+    case ConfigKey::VirtualLayerReverseNumberShortcuts:
+        return "STROKORA_PluginConfig_virtual_layers.reverse_number_shortcuts";
+    case ConfigKey::ColorMixingEmptyFallback:
+        return "STROKORA_PluginConfig_color_mixing.empty_fallback";
+    case ConfigKey::ColorMixingModifyDropper:
+        return "STROKORA_PluginConfig_color_mixing.modify_dropper";
+    case ConfigKey::ColorMixingOptimizeGameDropper:
+        return "STROKORA_PluginConfig_color_mixing.optimize_game_dropper";
+    case ConfigKey::ColorMixingKeyboardPick:
+        return "STROKORA_PluginConfig_color_mixing.keyboard_pick";
+    }
+    return {};
+}
+
+bool PersistenceService::booleanConfigBelongsTo(
+    Core::ModuleId id,
+    ConfigKey key) noexcept {
+    if (id == Core::ModuleIds::ConPenPressure) {
+        return key == ConfigKey::PenPressureOptimizeStart ||
+            key == ConfigKey::PenPressureOptimizeEnd ||
+            key == ConfigKey::PenPressureFillEndGap ||
+            key == ConfigKey::PenPressureIgnoreSingleClick;
+    }
+    if (id == Core::ModuleIds::ConNativeLayers) {
+        return key == ConfigKey::VirtualLayerNumberShortcuts ||
+            key == ConfigKey::VirtualLayerReverseNumberShortcuts;
+    }
+    return id == Core::ModuleIds::ConColorMixing &&
+        (key == ConfigKey::ColorMixingModifyDropper ||
+         key == ConfigKey::ColorMixingOptimizeGameDropper ||
+         key == ConfigKey::ColorMixingKeyboardPick);
+}
+
+bool PersistenceService::integerConfigBelongsTo(
+    Core::ModuleId id,
+    ConfigKey key) noexcept {
+    return (id == Core::ModuleIds::ConColorMixing &&
+            key == ConfigKey::ColorMixingEmptyFallback);
+}
+
+std::string PersistenceService::moduleStorageKey(Core::ModuleId id) {
+    std::string key(ConPluginEnabledPrefix);
+    key.append(Core::moduleIdName(id));
+    return key;
+}
+
+std::string PersistenceService::brushSlotStorageKey(int slot) {
+    std::string key(ConBrushSlotPrefix);
+    key += static_cast<char>('0' + std::clamp(slot, 0, 2));
+    return key;
+}
+
+std::string PersistenceService::shortcutStorageKey(ShortcutId id) {
+    constexpr std::array<std::string_view, ConShortcutCount> ConNames{
+        "toggle_ui",
+        "straight_line",
+        "toggle_pressure",
+        "toggle_layer_panel",
+        "load_brush_slot_1",
+        "load_brush_slot_2",
+        "load_brush_slot_3",
+        "save_brush_slot_1",
+        "save_brush_slot_2",
+        "save_brush_slot_3",
+        "toggle_immersive",
+        "host_skip",
+        "toggle_quick_palette",
+        "hold_color_picker",
+        "toggle_canvas_mask",
+    };
+    const auto index = static_cast<std::size_t>(id);
+    if (index >= ConNames.size())
+        return {};
+    std::string key = "STROKORA_Shortcut_";
+    key.append(ConNames[index]);
+    return key;
+}
+
+bool PersistenceService::hasKeyLocked(std::string_view key) const {
+    try {
+        return !key.empty() && _backend.hasKey && _backend.hasKey(key);
+    } catch (...) {
+        return false;
+    }
+}
+
+int PersistenceService::loadIntLocked(
+    std::string_view key,
+    int fallback) const {
+    try {
+        return !key.empty() && _backend.loadInt
+            ? _backend.loadInt(key, fallback)
+            : fallback;
+    } catch (...) {
+        return fallback;
+    }
+}
+
+std::string PersistenceService::loadStringLocked(
+    std::string_view key) const {
+    try {
+        return !key.empty() && _backend.loadString
+            ? _backend.loadString(key)
+            : std::string{};
+    } catch (...) {
+        return {};
+    }
+}
+
+void PersistenceService::queueIntLocked(std::string key, int value) {
+    PendingWrite write;
+    write.kind = PendingKind::StoreInt;
+    write.intValue = value;
+    _pending[std::move(key)] = std::move(write);
+}
+
+void PersistenceService::queueStringLocked(
+    std::string key,
+    std::string value) {
+    PendingWrite write;
+    write.kind = PendingKind::StoreString;
+    write.stringValue = std::move(value);
+    _pending[std::move(key)] = std::move(write);
+}
+
 }
