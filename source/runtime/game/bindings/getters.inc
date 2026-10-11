@@ -1,0 +1,6 @@
+STROKORA_STATE_GETTER(LobbyController, Common, "LobbyManager", "LobbyManager", "get_SyncController", "LobbySyncController", false)
+STROKORA_STATE_GETTER(ActiveRoundManager, Common, "RoundManager", "RoundManager", "get_ActiveRM", "RoundManager", true)
+STROKORA_STATE_GETTER(SyncLocalPlayer, Guessing, "SyncDGPlayer", "SyncDGPlayer", "get_SyncLocalPlayer", "SyncDGPlayer", true)
+STROKORA_STATE_GETTER(ActiveState, Phase, "RoundManager", "RoundManager", "get_GetActiveModeState", "ModeState", false)
+STROKORA_STATE_GETTER(SyncActivePlayer, Phase, "SyncDGPlayer", "SyncDGPlayer", "get_IsActivePlayer", "System.Boolean", false)
+STROKORA_STATE_GETTER(ActiveDrawModule, Drawing, "DrawModule", "DrawModule", "get_DrawModuleInstance", "DrawModule", true)
