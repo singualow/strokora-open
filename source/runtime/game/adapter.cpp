@@ -1,0 +1,489 @@
+#include "runtime/game/adapter.h"
+#include "runtime/game/shortcuts.h"
+#include "runtime/game/startup.h"
+#include "runtime/persistence.h"
+#include "runtime/runtime.h"
+#include "modules/fill_management/internal.h"
+#include "host/platform.h"
+#include "resources/resources.h"
+#include "runtime/mono/api.h"
+#include "runtime/game/bindings/hooks.h"
+#include "runtime/game/bindings/bridge.h"
+#include "runtime/game/bindings/native.h"
+#include "runtime/game/bindings/state.h"
+#include "runtime/game/bindings/capabilities.h"
+#include "runtime/game/bindings/mono.h"
+
+#include <Windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace Strokora::Game::Internal::MonoAccess {
+
+using namespace Strokora::Mono;
+
+inline MonoImage* gameImage() {
+    return monoImageLoaded
+        ? monoImageLoaded("Assembly-CSharp")
+        : nullptr;
+}
+
+inline MonoMethod* nativeMethod(const Bindings::BindingCache& bindings, Bindings::NativeMethod id) {
+    return static_cast<MonoMethod*>(bindings.nativeMethod(id));
+}
+
+template <typename TValue>
+bool unboxValue(MonoObject* boxed, TValue& value) {
+    return Bindings::readBoxedValue(boxed, &value, sizeof(TValue));
+}
+
+inline MonoObject* stateField(const Bindings::BindingCache& bindings, MonoObject* object, Bindings::StateField id) {
+    auto* domain = monoGetRootDomain ? monoGetRootDomain() : nullptr;
+    return static_cast<MonoObject*>(bindings.stateField(domain, object, id));
+}
+
+inline MonoObject* stateProperty(const Bindings::BindingCache& bindings, MonoObject* object, Bindings::StateGetter id) {
+    return static_cast<MonoObject*>(bindings.stateProperty(object, id));
+}
+
+template <typename TValue>
+bool stateFieldValue(const Bindings::BindingCache& bindings, MonoObject* object, Bindings::StateField id, TValue& value) {
+    return unboxValue(stateField(bindings, object, id), value);
+}
+
+template <typename TValue>
+bool statePropertyValue(const Bindings::BindingCache& bindings, MonoObject* object, Bindings::StateGetter id, TValue& value) {
+    return unboxValue(stateProperty(bindings, object, id), value);
+}
+}
+
+namespace Strokora::Game::Internal {
+
+using namespace Events;
+using namespace Capabilities;
+
+using namespace Strokora::Mono;
+
+namespace {
+
+bool readRoundPhase(const Bindings::BindingCache& bindings, MonoObject* state, int32_t& phase) {
+    return MonoAccess::stateFieldValue(bindings, state, Bindings::StateField::ChainPhase, phase) ||
+        MonoAccess::stateFieldValue(bindings, state, Bindings::StateField::SyncPhase, phase) ||
+        MonoAccess::stateFieldValue(bindings, state, Bindings::StateField::MlPhase, phase) ||
+        MonoAccess::stateFieldValue(bindings, state, Bindings::StateField::ComicPhase, phase);
+}
+
+
+
+struct Color {
+    float r;
+    float g;
+    float b;
+    float a;
+};
+
+static_assert(sizeof(Color) == Bindings::ValueLayouts::ConColor.size && alignof(Color) == Bindings::ValueLayouts::ConColor.alignment);
+static_assert(sizeof(Vector2) == Bindings::ValueLayouts::ConVector2.size && alignof(Vector2) == Bindings::ValueLayouts::ConVector2.alignment);
+static_assert(offsetof(Color, r) == 0 && offsetof(Color, g) == 4 && offsetof(Color, b) == 8 && offsetof(Color, a) == 12);
+static_assert(offsetof(Vector2, x) == 0 && offsetof(Vector2, y) == 4);
+
+MonoObject* toMonoObject(void* value) {
+    return static_cast<MonoObject*>(value);
+}
+
+template <typename Tag>
+MonoObject* toMonoObject(ObjectRef<Tag> value) {
+    return toMonoObject(value.get());
+}
+
+}
+
+class MonoApi::Impl {
+public:
+    std::atomic<DWORD> gameThreadId{0};
+    std::uint32_t stateBindingGroups = 0;
+    Bindings::GroupMask bindingGroups = 0;
+    Bindings::BindingCache bindings;
+    std::array<MonoClassField*, static_cast<std::size_t>(Bindings::NativeField::Count)> nativeFields{};
+
+    MonoMethod* nativeMethod(Bindings::NativeMethod id) const noexcept {
+        return MonoAccess::nativeMethod(bindings, id);
+    }
+    MonoClassField* nativeField(Bindings::NativeField id) const noexcept {
+        return nativeFields[static_cast<std::size_t>(id)];
+    }
+    std::atomic<bool> isReady{false};
+    std::atomic<bool> isShuttingDown{false};
+    std::atomic<bool> isCanvasTransformActive{false};
+    std::atomic<ScenePhase> scenePhase{ScenePhase::Unknown};
+    bool isPersistenceBridgeReady = false;
+    bool isNativeLayerBridgeReady = false;
+    bool isCanvasTransformBridgeReady = false;
+    bool isQuickPaletteBridgeReady = false;
+    bool isPaletteFillDragBridgeReady = false;
+    bool isDropperBridgeReady = false;
+    bool isPrivacyBridgeReady = false;
+    bool isImmersiveModeBridgeReady = false;
+    bool isLevelUnlockBridgeReady = false;
+    HMODULE resourceModule = nullptr;
+    Logger logger;
+
+    MonoDomain* domain = nullptr;
+    MonoImage* gameImage = nullptr;
+    MonoClass* persistentIntClass = nullptr;
+    MonoClass* persistentBoolClass = nullptr;
+
+    MonoClassField* lineInProgressField = nullptr;
+    MonoClassField* shapeInProgressField = nullptr;
+    MonoClassField* drawSurfaceField = nullptr;
+    MonoClassField* surfaceMinXField = nullptr;
+    MonoClassField* surfaceMaxXField = nullptr;
+    MonoClassField* surfaceMinYField = nullptr;
+    MonoClassField* surfaceMaxYField = nullptr;
+    MonoClassField* selectedGameModeField = nullptr;
+    MonoMethod* isInMatchSceneMethod = nullptr;
+
+    struct CanvasPointMapping {
+        void* module = nullptr;
+        bool isValid = false;
+        float m00 = 1.0f;
+        float m01 = 0.0f;
+        float m03 = 0.0f;
+        float m10 = 0.0f;
+        float m11 = 1.0f;
+        float m13 = 0.0f;
+    };
+    std::mutex canvasPointMappingMutex;
+    CanvasPointMapping canvasPointMapping;
+
+    MonoObject* brushSizeObject = nullptr;
+    MonoObject* usePenPressureObject = nullptr;
+    MonoMethod* setRgbColorMethod = nullptr;
+    MonoMethod* persistentIntGetter = nullptr;
+    MonoMethod* drawableSetBrushSize = nullptr;
+    MonoMethod* persistentBoolGetter = nullptr;
+    MonoMethod* gameTextInputFocusedGetter = nullptr;
+
+#define STROKORA_BRIDGE(SLOT, ...) MonoMethod* SLOT = nullptr;
+#include "runtime/game/bindings/bridge.inc"
+#undef STROKORA_BRIDGE
+
+    int brushValue = 10;
+    std::string lastImmersiveAnchorDiagnostics;
+    ULONGLONG nextImmersiveDiagnosticsAt = 0;
+
+    RawPressureReader rawPressureReader;
+    using ReconnectPauseQuery = int (__cdecl*)();
+    ReconnectPauseQuery reconnectPauseQuery = nullptr;
+
+    void log(std::string_view message) const {
+        if (logger)
+            logger(message);
+    }
+
+    template <typename TValue>
+    bool readField(
+        MonoObject* object,
+        MonoClassField* field,
+        TValue& value) const {
+        if (!object || !field || !monoFieldGetValue || !monoFieldGetParent || !Bindings::acceptsReceiver(object, monoFieldGetParent(field)))
+            return false;
+        monoFieldGetValue(object, field, &value);
+        return true;
+    }
+
+    template <typename TValue>
+    bool writeField(
+        MonoObject* object,
+        MonoClassField* field,
+        const TValue& value) const {
+        if (!object || !field || !monoFieldSetValue || !monoFieldGetParent || !Bindings::acceptsReceiver(object, monoFieldGetParent(field)))
+            return false;
+        TValue copy = value;
+        monoFieldSetValue(object, field, &copy);
+        return true;
+    }
+
+    MonoObject* invoke(
+        MonoMethod* method,
+        MonoObject* object,
+        void** arguments = nullptr) const {
+        if (!method || (object && (!monoMethodGetClass || !Bindings::acceptsReceiver(object, monoMethodGetClass(method)))))
+            return nullptr;
+        const auto invocation =
+            Strokora::Mono::Bridge::invoke(
+                method, object, arguments);
+        if (!invocation.exception)
+            return invocation.value;
+
+        const char* methodName = monoMethodGetName
+            ? monoMethodGetName(method)
+            : nullptr;
+        const std::string exceptionText =
+            Strokora::Mono::Bridge::describeException(
+                invocation.exception);
+
+        char message[1024]{};
+        if (exceptionText.empty()) {
+            std::snprintf(
+                message,
+                sizeof(message),
+                "Managed invoke threw: method=%s, method_ptr=%p, exception=%p",
+                methodName ? methodName : "<unknown>",
+                method,
+                invocation.exception);
+        } else {
+            std::snprintf(
+                message,
+                sizeof(message),
+                "Managed invoke threw: method=%s, method_ptr=%p, exception=%p, detail=%.700s",
+                methodName ? methodName : "<unknown>",
+                method,
+                invocation.exception,
+                exceptionText.c_str());
+        }
+        log(message);
+        return nullptr;
+    }
+
+    template <typename TValue>
+    bool unbox(MonoObject* object, TValue& value) const {
+        return Bindings::readBoxedValue(object, &value, sizeof(TValue));
+    }
+
+
+
+
+    void clearBridgeMethods() noexcept {
+#define STROKORA_BRIDGE(SLOT, ...) SLOT = nullptr;
+#include "runtime/game/bindings/bridge.inc"
+#undef STROKORA_BRIDGE
+    }
+
+    void loadGameBridge() {
+        clearBridgeMethods();
+        isPersistenceBridgeReady = false;
+        isNativeLayerBridgeReady = false;
+        isCanvasTransformBridgeReady = false;
+        isQuickPaletteBridgeReady = false;
+        isPaletteFillDragBridgeReady = false;
+        isDropperBridgeReady = false;
+        isPrivacyBridgeReady = false;
+        isImmersiveModeBridgeReady = false;
+        isLevelUnlockBridgeReady = false;
+        bindingGroups = 0;
+        if (!resourceModule) {
+            log("Game runtime game bridge: loader unavailable");
+            return;
+        }
+
+        const auto resource =
+            Strokora::Platform::Windows::loadRcDataResource(
+            resourceModule,
+            STROKORA_RESOURCE_GAME_BRIDGE_ASSEMBLY);
+        if (!resource) {
+            log("Game runtime game bridge: resource unavailable");
+            return;
+        }
+
+        const auto loaded =
+            Strokora::Mono::Bridge::loadAssemblyFromData(
+                resource.bytes,
+                resource.size,
+                "Strokora.GameBridge.dll");
+        auto* const gameBridgeImage = loaded.image;
+        if (!gameBridgeImage || loaded.status != 0)
+            return;
+        std::array<bool, Bindings::ConBridgeMethodCount> methodReady{};
+        std::array<MonoMethod*, Bindings::ConBridgeMethodCount> resolvedMethods{};
+        const auto resolveBridge = [this, gameBridgeImage, &methodReady, &resolvedMethods](Bindings::BridgeMethod id) {
+            const auto index = static_cast<std::size_t>(id);
+            const auto& contract = Bindings::ConBridgeContracts[index].method;
+            const auto resolved = Bindings::resolveMethod(gameBridgeImage, contract);
+            methodReady[index] = resolved.method != nullptr;
+            resolvedMethods[index] = static_cast<MonoMethod*>(resolved.method);
+            if (!resolved.method)
+                log("Bridge binding rejected: " + Bindings::describe(contract) + "; observed=" + resolved.detail);
+            return static_cast<MonoMethod*>(resolved.method);
+        };
+#define STROKORA_BRIDGE(SLOT, ...) SLOT = resolveBridge(Bindings::BridgeMethod::SLOT);
+#include "runtime/game/bindings/bridge.inc"
+#undef STROKORA_BRIDGE
+        const auto groups = Bindings::validatedGroups(methodReady, [this, &resolvedMethods](std::size_t index) {
+            bool supported = false;
+            return unbox(invoke(resolvedMethods[index], nullptr), supported) && supported;
+        });
+        bindingGroups = groups;
+        const auto groupReady = [groups](Bindings::BridgeGroup group) {
+            return (groups & Bindings::groupBit(group)) != 0;
+        };
+        for (std::size_t i = 0; i < Bindings::ConBridgeGroupCount; ++i) {
+            const auto group = static_cast<Bindings::BridgeGroup>(i);
+            if (!groupReady(group)) log(std::string("Bridge binding group unavailable: ") + Bindings::groupName(group));
+        }
+#define STROKORA_BRIDGE(SLOT, GROUP, ...) if (!groupReady(Bindings::BridgeGroup::GROUP)) SLOT = nullptr;
+#include "runtime/game/bindings/bridge.inc"
+#undef STROKORA_BRIDGE
+        int levelUnlockSupport = 0;
+        if (groupReady(Bindings::BridgeGroup::LevelUnlock))
+            unbox(invoke(managedLevelUnlockIsSupported, nullptr), levelUnlockSupport);
+        isLevelUnlockBridgeReady = levelUnlockSupport != 0;
+        const bool isGameBridgeReady = groupReady(Bindings::BridgeGroup::Pressure) && groupReady(Bindings::BridgeGroup::StraightLine) && groupReady(Bindings::BridgeGroup::Brush);
+
+        isPersistenceBridgeReady = groupReady(Bindings::BridgeGroup::Persistence);
+
+        isNativeLayerBridgeReady = groupReady(Bindings::BridgeGroup::NativeLayer);
+        int canvasTransformSupportFlag = 0;
+        if (managedCanvasTransformIsSupported) {
+            unbox(
+                invoke(managedCanvasTransformIsSupported, nullptr),
+                canvasTransformSupportFlag);
+        }
+        isCanvasTransformBridgeReady = canvasTransformSupportFlag != 0 && groupReady(Bindings::BridgeGroup::CanvasTransform) && drawSurfaceField && surfaceMinXField && surfaceMaxXField && surfaceMinYField && surfaceMaxYField;
+        int quickPaletteSupportFlag = 0;
+        if (managedQuickPaletteIsSupported) {
+            unbox(
+                invoke(managedQuickPaletteIsSupported, nullptr),
+                quickPaletteSupportFlag);
+        }
+        isQuickPaletteBridgeReady = quickPaletteSupportFlag != 0 && groupReady(Bindings::BridgeGroup::QuickPalette);
+        int paletteFillDragSupportFlag = 0;
+        if (managedPaletteFillDragIsSupported) {
+            unbox(
+                invoke(
+                    managedPaletteFillDragIsSupported,
+                    nullptr),
+                paletteFillDragSupportFlag);
+        }
+        isPaletteFillDragBridgeReady = paletteFillDragSupportFlag != 0 && groupReady(Bindings::BridgeGroup::PaletteFillDrag);
+        int dropperSupportFlag = 0;
+        if (managedDropperIsSupported) {
+            unbox(
+                invoke(managedDropperIsSupported, nullptr),
+                dropperSupportFlag);
+        }
+        isDropperBridgeReady = dropperSupportFlag != 0 && groupReady(Bindings::BridgeGroup::Dropper);
+        int privacySupportFlag = 0;
+        if (managedPrivacyIsSupported) {
+            unbox(
+                invoke(managedPrivacyIsSupported, nullptr),
+                privacySupportFlag);
+        }
+        isPrivacyBridgeReady = privacySupportFlag != 0 && groupReady(Bindings::BridgeGroup::Privacy);
+        int immersiveSupportFlag = 0;
+        if (managedImmersiveIsSupported) {
+            unbox(
+                invoke(managedImmersiveIsSupported, nullptr),
+                immersiveSupportFlag);
+        }
+        isImmersiveModeBridgeReady = immersiveSupportFlag != 0 && groupReady(Bindings::BridgeGroup::ChainImmersion);
+        const auto applySupport = [this](Bindings::BridgeGroup group, bool supported) {
+            if (!supported) bindingGroups &= ~Bindings::groupBit(group);
+        };
+        applySupport(Bindings::BridgeGroup::CanvasTransform, isCanvasTransformBridgeReady);
+        applySupport(Bindings::BridgeGroup::QuickPalette, isQuickPaletteBridgeReady);
+        applySupport(Bindings::BridgeGroup::PaletteFillDrag, isPaletteFillDragBridgeReady);
+        applySupport(Bindings::BridgeGroup::Dropper, isDropperBridgeReady);
+        applySupport(Bindings::BridgeGroup::Privacy, isPrivacyBridgeReady);
+        applySupport(Bindings::BridgeGroup::ChainImmersion, isImmersiveModeBridgeReady);
+        applySupport(Bindings::BridgeGroup::LevelUnlock, levelUnlockSupport != 0);
+#define STROKORA_BRIDGE(SLOT, GROUP, ...) if ((bindingGroups & Bindings::groupBit(Bindings::BridgeGroup::GROUP)) == 0) SLOT = nullptr;
+#include "runtime/game/bindings/bridge.inc"
+#undef STROKORA_BRIDGE
+        if (groupReady(Bindings::BridgeGroup::Pressure))
+            invoke(managedResetSession, nullptr);
+        if (isNativeLayerBridgeReady)
+            invoke(managedLayersRestoreReset, nullptr);
+        if (isCanvasTransformBridgeReady)
+            invoke(managedCanvasTransformReset, nullptr);
+        if (isQuickPaletteBridgeReady)
+            invoke(managedQuickPaletteReset, nullptr);
+        if (isPrivacyBridgeReady)
+            invoke(managedPrivacyResetPresentation, nullptr);
+        if (isImmersiveModeBridgeReady)
+            invoke(managedImmersiveReset, nullptr);
+
+        char message[512]{};
+        std::snprintf(
+            message,
+            sizeof(message),
+            "Game runtime game bridge: %s (%lu bytes), "
+            "persistence=%s, brush range=%s, native layers=%s, "
+            "canvas transform=%s, quick palette=%s, "
+            "palette drag-fill=%s, dropper=%s, privacy=%s, immersion=%s",
+            isGameBridgeReady ? "ready" : "incomplete",
+            static_cast<unsigned long>(resource.size),
+            isPersistenceBridgeReady ? "ready" : "incomplete",
+            isGameBridgeReady && brushSizeObject
+                ? "lifecycle-ready"
+                : "unavailable",
+            isNativeLayerBridgeReady ? "ready" : "incomplete",
+            isCanvasTransformBridgeReady ? "ready" : "incomplete",
+            isQuickPaletteBridgeReady ? "ready" : "incomplete",
+            isPaletteFillDragBridgeReady
+                ? "ready"
+                : "incomplete",
+            isDropperBridgeReady ? "ready" : "incomplete",
+            isPrivacyBridgeReady ? "ready" : "incomplete",
+            isImmersiveModeBridgeReady ? "ready" : "incomplete");
+        log(message);
+    }
+
+    void clearBindings() {
+        reconnectPauseQuery = nullptr;
+        bindings.reset();
+        nativeFields.fill(nullptr);
+        stateBindingGroups = 0;
+        bindingGroups = 0;
+        domain = nullptr;
+        gameImage = nullptr;
+        persistentIntClass = nullptr;
+        persistentBoolClass = nullptr;
+        lineInProgressField = nullptr;
+        shapeInProgressField = nullptr;
+        drawSurfaceField = nullptr;
+        surfaceMinXField = nullptr;
+        surfaceMaxXField = nullptr;
+        surfaceMinYField = nullptr;
+        surfaceMaxYField = nullptr;
+        selectedGameModeField = nullptr;
+        isInMatchSceneMethod = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(canvasPointMappingMutex);
+            canvasPointMapping = {};
+        }
+        brushSizeObject = nullptr;
+        usePenPressureObject = nullptr;
+        setRgbColorMethod = nullptr;
+        persistentIntGetter = nullptr;
+        drawableSetBrushSize = nullptr;
+        persistentBoolGetter = nullptr;
+        gameTextInputFocusedGetter = nullptr;
+        clearBridgeMethods();
+        isPersistenceBridgeReady = false;
+        isNativeLayerBridgeReady = false;
+        isCanvasTransformBridgeReady = false;
+        isQuickPaletteBridgeReady = false;
+        isPaletteFillDragBridgeReady = false;
+        isDropperBridgeReady = false;
+        isPrivacyBridgeReady = false;
+        isImmersiveModeBridgeReady = false;
+        isLevelUnlockBridgeReady = false;
+        lastImmersiveAnchorDiagnostics.clear();
+        nextImmersiveDiagnosticsAt = 0;
+    }
+};
+}
