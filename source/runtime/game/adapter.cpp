@@ -486,4 +486,159 @@ public:
         nextImmersiveDiagnosticsAt = 0;
     }
 };
+
+MonoApi::MonoApi()
+    : _impl(std::make_unique<Impl>()) {}
+
+MonoApi::~MonoApi() = default;
+
+void MonoApi::reset() {
+    _impl->isReady.store(false, std::memory_order_release);
+    _impl->isShuttingDown.store(false, std::memory_order_release);
+    _impl->isCanvasTransformActive.store(false, std::memory_order_release);
+    _impl->scenePhase.store(
+        ScenePhase::Unknown, std::memory_order_release);
+    _impl->clearBindings();
+    _impl->brushValue = 10;
+}
+
+bool MonoApi::resolve() {
+    _impl->gameThreadId.store(GetCurrentThreadId(), std::memory_order_release);
+    if (_impl->isShuttingDown.load(std::memory_order_acquire))
+        return false;
+    if (isReady())
+        return true;
+    if (!monoGetRootDomain ||
+        !monoThreadAttach ||
+        !monoImageLoaded ||
+        !monoClassFromName ||
+        !monoCompileMethod) {
+        return false;
+    }
+
+    _impl->domain = monoGetRootDomain();
+    if (!_impl->domain)
+        return false;
+    monoThreadAttach(_impl->domain);
+
+    _impl->gameImage =
+        monoImageLoaded("Assembly-CSharp");
+    if (!_impl->gameImage)
+        return false;
+
+    if (!isStartupReady(_impl->gameImage))
+        return false;
+
+    for (const auto& contract : Bindings::ConValueLayoutsList) {
+        auto* image = monoImageLoaded(std::string(contract.assembly).c_str());
+        std::string detail;
+        if (!Bindings::validateValueLayout(image, contract, detail)) {
+            _impl->log("Native value layout rejected: " + detail);
+            return false;
+        }
+    }
+
+    const auto* drawModuleClass = monoClassFromName(
+        _impl->gameImage, "", "DrawModule");
+    const auto* drawableElementClass =
+        monoClassFromName(
+            _impl->gameImage, "", "DrawableElement");
+    _impl->persistentIntClass =
+        monoClassFromName(
+            _impl->gameImage, "", "PersistentInt");
+    _impl->persistentBoolClass =
+        monoClassFromName(
+            _impl->gameImage, "", "PersistentBool");
+    if (!drawModuleClass ||
+        !drawableElementClass ||
+        !_impl->persistentIntClass) {
+        return false;
+    }
+
+    const auto method = [this](Bindings::NativeMethod id) {
+        const auto& contract = Bindings::ConNativeMethods[static_cast<std::size_t>(id)];
+        auto* image = monoImageLoaded(std::string(contract.assembly).c_str());
+        const auto resolved = _impl->bindings.resolveNativeMethod(image, id);
+        if (!resolved.method) _impl->log("Native binding rejected: " + Bindings::describe(contract) + "; observed=" + resolved.detail);
+        return static_cast<MonoMethod*>(resolved.method);
+    };
+    const auto field = [this](Bindings::NativeField id) {
+        const auto& contract = Bindings::ConNativeFields[static_cast<std::size_t>(id)];
+        const auto resolved = Bindings::resolveField(_impl->gameImage, contract);
+        if (!resolved.field) _impl->log("Native field rejected: " + Bindings::describe(contract) + "; observed=" + resolved.detail);
+        _impl->nativeFields[static_cast<std::size_t>(id)] = static_cast<MonoClassField*>(resolved.field);
+        return static_cast<MonoClassField*>(resolved.field);
+    };
+    for (std::size_t i = 0; i < std::size(Bindings::ConNativeMethods); ++i) method(static_cast<Bindings::NativeMethod>(i));
+    for (std::size_t i = 0; i < _impl->nativeFields.size(); ++i) field(static_cast<Bindings::NativeField>(i));
+    _impl->stateBindingGroups = Bindings::ConAllStateGroups;
+    for (std::size_t i = 0; i < std::size(Bindings::ConStateFields); ++i) {
+        const auto& entry = Bindings::ConStateFields[i];
+        const auto resolved = _impl->bindings.resolveStateField(_impl->gameImage, static_cast<Bindings::StateField>(i));
+        if (!resolved.field) {
+            _impl->stateBindingGroups &= ~Bindings::stateGroupBit(entry.group);
+            _impl->log("State field rejected: " + Bindings::describe(entry.field) + "; observed=" + resolved.detail);
+        }
+    }
+    for (std::size_t i = 0; i < std::size(Bindings::ConStateGetters); ++i) {
+        const auto& entry = Bindings::ConStateGetters[i];
+        const auto resolved = _impl->bindings.resolveStateGetter(_impl->gameImage, static_cast<Bindings::StateGetter>(i));
+        if (!resolved.method) {
+            _impl->stateBindingGroups &= ~Bindings::stateGroupBit(entry.group);
+            _impl->log("State getter rejected: " + Bindings::describe(entry.method) + "; observed=" + resolved.detail);
+        }
+    }
+    _impl->drawableSetBrushSize = _impl->nativeMethod(Bindings::NativeMethod::SetBrushSize);
+    _impl->setRgbColorMethod = _impl->nativeMethod(Bindings::NativeMethod::SetRgbColor);
+    _impl->persistentIntGetter = _impl->nativeMethod(Bindings::NativeMethod::GetInt);
+    _impl->persistentBoolGetter = _impl->nativeMethod(Bindings::NativeMethod::GetBool);
+    _impl->gameTextInputFocusedGetter = _impl->nativeMethod(Bindings::NativeMethod::TextInputFocused);
+    _impl->isInMatchSceneMethod = _impl->nativeMethod(Bindings::NativeMethod::InMatchScene);
+    _impl->lineInProgressField = _impl->nativeField(Bindings::NativeField::LineInProgress);
+    _impl->shapeInProgressField = _impl->nativeField(Bindings::NativeField::ShapeInProgress);
+    _impl->drawSurfaceField = _impl->nativeField(Bindings::NativeField::Surface);
+    _impl->surfaceMinXField = _impl->nativeField(Bindings::NativeField::SurfaceMinX);
+    _impl->surfaceMaxXField = _impl->nativeField(Bindings::NativeField::SurfaceMaxX);
+    _impl->surfaceMinYField = _impl->nativeField(Bindings::NativeField::SurfaceMinY);
+    _impl->surfaceMaxYField = _impl->nativeField(Bindings::NativeField::SurfaceMaxY);
+    _impl->selectedGameModeField = _impl->nativeField(Bindings::NativeField::SelectedMode);
+    const auto brushSize = _impl->nativeField(Bindings::NativeField::BrushSize);
+    _impl->brushSizeObject = brushSize ? monoFieldGetValueObject(_impl->domain, brushSize, nullptr) : nullptr;
+    const auto pressure = _impl->nativeField(Bindings::NativeField::UsePenPressure);
+    _impl->usePenPressureObject = pressure ? monoFieldGetValueObject(_impl->domain, pressure, nullptr) : nullptr;
+    _impl->log(_impl->gameTextInputFocusedGetter
+        ? "Game runtime shortcut text input guard: ready"
+        : "Game runtime shortcut text input guard: unavailable");
+    _impl->loadGameBridge();
+
+    const bool isResolved =
+        _impl->drawableSetBrushSize &&
+        _impl->lineInProgressField &&
+        _impl->shapeInProgressField &&
+        _impl->brushSizeObject &&
+        _impl->setRgbColorMethod;
+    _impl->isReady.store(isResolved, std::memory_order_release);
+    return isResolved;
+}
+
+void MonoApi::beginShutdown() noexcept {
+    _impl->isShuttingDown.store(true, std::memory_order_release);
+    _impl->isReady.store(false, std::memory_order_release);
+    _impl->scenePhase.store(
+        ScenePhase::Unknown, std::memory_order_release);
+}
+
+bool MonoApi::isLegacyBrushReady() const noexcept {
+    return _impl->managedLegacyBrushApply != nullptr && !_impl->isShuttingDown.load();
+}
+
+Core::Result MonoApi::applyLegacyBrush(bool enabled) {
+    if (!isLegacyBrushReady()) return Core::Result::failure("旧版画笔光标不可用");
+    std::uint8_t flag = enabled;
+    void* args[] = {&flag};
+    bool applied = false;
+    if (_impl->unbox(_impl->invoke(_impl->managedLegacyBrushApply, nullptr, args), applied) && applied)
+        return Core::Result::ok();
+    return Core::Result::failure("画笔光标切换失败");
+}
 }
