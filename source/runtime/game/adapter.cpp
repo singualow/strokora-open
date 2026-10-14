@@ -641,4 +641,76 @@ Core::Result MonoApi::applyLegacyBrush(bool enabled) {
         return Core::Result::ok();
     return Core::Result::failure("画笔光标切换失败");
 }
+
+void MonoApi::refreshScenePhase() {
+    if (!isReady() || !_impl->selectedGameModeField ||
+        !_impl->domain || !monoFieldGetValueObject) {
+        _impl->scenePhase.store(
+            ScenePhase::Unknown, std::memory_order_release);
+        return;
+    }
+    int mode = -1;
+    if (!_impl->unbox(
+            monoFieldGetValueObject(
+                _impl->domain,
+                _impl->selectedGameModeField,
+                nullptr),
+            mode)) {
+        _impl->scenePhase.store(
+            ScenePhase::Unknown, std::memory_order_release);
+        return;
+    }
+
+    if (mode == 3) {
+        _impl->scenePhase.store(
+            ScenePhase::Drawing, std::memory_order_release);
+        return;
+    }
+
+    MonoObject* lobby =
+        MonoAccess::stateField(_impl->bindings, nullptr, Bindings::StateField::LobbyInstance);
+    if (lobby && MonoAccess::stateProperty(_impl->bindings, lobby, Bindings::StateGetter::LobbyController)) {
+        _impl->scenePhase.store(
+            ScenePhase::Room, std::memory_order_release);
+        return;
+    }
+
+    bool isInMatchScene = false;
+    if (!_impl->unbox(
+            _impl->invoke(_impl->isInMatchSceneMethod, nullptr),
+            isInMatchScene) ||
+        !isInMatchScene) {
+        _impl->scenePhase.store(
+            ScenePhase::Unknown, std::memory_order_release);
+        return;
+    }
+
+    int32_t roundPhase = -1;
+    MonoObject* roundManager =
+        MonoAccess::stateProperty(_impl->bindings, nullptr, Bindings::StateGetter::ActiveRoundManager);
+    MonoObject* state = MonoAccess::stateProperty(_impl->bindings, roundManager, Bindings::StateGetter::ActiveState);
+    if (state)
+        readRoundPhase(_impl->bindings, state, roundPhase);
+
+    bool isLocalActivePlayer = false;
+    if (mode == 1 && roundPhase == 3) {
+        MonoAccess::statePropertyValue(_impl->bindings, MonoAccess::stateProperty(_impl->bindings, nullptr, Bindings::StateGetter::SyncLocalPlayer), Bindings::StateGetter::SyncActivePlayer, isLocalActivePlayer);
+    }
+    _impl->scenePhase.store(
+        scenePhaseFromRoundState(
+            mode, roundPhase, isLocalActivePlayer),
+        std::memory_order_release);
+}
+
+ScenePhase MonoApi::scenePhase() const noexcept {
+    return _impl->scenePhase.load(std::memory_order_acquire);
+}
+
+bool MonoApi::isNativeLayerBridgeReady() const noexcept {
+    return _impl->isNativeLayerBridgeReady;
+}
+
+bool MonoApi::isCanvasTransformBridgeReady() const noexcept {
+    return _impl->isCanvasTransformBridgeReady;
+}
 }
