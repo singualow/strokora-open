@@ -864,4 +864,60 @@ void MonoApi::resetCanvasTransform() {
         _impl->invoke(_impl->managedCanvasTransformReset, nullptr);
     }
 }
+
+HookTargetResolution MonoApi::resolveHookTarget(HookPoint point) {
+    const auto* spec = Bindings::hook(point);
+    if (!isReady() || !spec ||
+        !monoClassFromName || !monoCompileMethod) {
+        return {};
+    }
+    const auto resolved = Bindings::resolveMethod(_impl->gameImage, *spec);
+    if (!resolved.method) {
+        _impl->log("Binding rejected: " + Bindings::describe(*spec) + "; observed=" + resolved.detail);
+        return {nullptr, resolved.error == Bindings::BindingError::SignatureMismatch || resolved.error == Bindings::BindingError::Ambiguous
+            ? HookFailureReason::SignatureMismatch : HookFailureReason::TargetMissing};
+    }
+    return {monoCompileMethod(static_cast<MonoMethod*>(resolved.method)), HookFailureReason::TargetMissing};
+}
+
+Core::Result MonoApi::validateBindings(Capability required) const {
+    std::array<bool, static_cast<std::size_t>(Bindings::NativeMethod::Count)> methods{};
+    std::array<bool, static_cast<std::size_t>(Bindings::NativeField::Count)> fields{};
+    for (std::size_t i = 0; i < methods.size(); ++i) methods[i] = _impl->nativeMethod(static_cast<Bindings::NativeMethod>(i)) != nullptr;
+    for (std::size_t i = 0; i < fields.size(); ++i) fields[i] = _impl->nativeFields[i] != nullptr;
+    auto available = Bindings::bindingCapabilities(_impl->bindingGroups, methods, fields, _impl->stateBindingGroups);
+    if (!_impl->brushSizeObject) available = static_cast<Capability>(static_cast<std::uint64_t>(available) & ~static_cast<std::uint64_t>(Capability::Brush));
+    if (!_impl->usePenPressureObject) available = static_cast<Capability>(static_cast<std::uint64_t>(available) & ~static_cast<std::uint64_t>(Capability::Pressure));
+    if (containsCapabilities(available, required)) return Core::Result::ok();
+    std::string missing;
+    for (const auto& [capability, name] : {
+            std::pair{Capability::Brush, "Brush"}, {Capability::Layers, "Layers"},
+            {Capability::Pressure, "Pressure"}, {Capability::Palette, "Palette"}, {Capability::Scissors, "Scissors"},
+            {Capability::Shapes, "Shapes"}, {Capability::Immersive, "Immersive"}, {Capability::Canvas, "Canvas"}, {Capability::Privacy, "Privacy"},
+            {Capability::Chain, "Chain"}}) {
+        if (containsCapabilities(required, capability) && !containsCapabilities(available, capability)) {
+            if (!missing.empty()) missing += ' ';
+            missing += name;
+        }
+    }
+    return Core::Result::failure("Game bindings unavailable: " + (missing.empty() ? std::string("unknown capability") : missing));
+}
+
+void MonoApi::setRawPressureReader(
+    RawPressureReader reader) {
+    _impl->rawPressureReader = std::move(reader);
+}
+
+void MonoApi::setLogger(Logger logger) {
+    _impl->logger = std::move(logger);
+}
+
+void MonoApi::setResourceModule(void* module) noexcept {
+    _impl->resourceModule = static_cast<HMODULE>(module);
+}
+
+void MonoApi::setPersistenceService(
+    PersistenceService* persistence) noexcept {
+    _persistence = persistence;
+}
 }
