@@ -713,4 +713,155 @@ bool MonoApi::isNativeLayerBridgeReady() const noexcept {
 bool MonoApi::isCanvasTransformBridgeReady() const noexcept {
     return _impl->isCanvasTransformBridgeReady;
 }
+
+Capabilities::Canvas::TransformSnapshot MonoApi::tickCanvasTransform(
+    DrawModuleRef module,
+    bool shouldKeepTransform,
+    int wheelSteps,
+    int navigationLeft,
+    int navigationTop,
+    int dragDeltaX,
+    int dragDeltaY,
+    int cursorX,
+    int cursorY,
+    int clientWidth,
+    int clientHeight) {
+    Capabilities::Canvas::TransformSnapshot snapshot;
+    _impl->isCanvasTransformActive.store(
+        false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(
+            _impl->canvasPointMappingMutex);
+        _impl->canvasPointMapping = {};
+    }
+    MonoObject* drawModule = toMonoObject(module);
+    if (!_impl->isCanvasTransformBridgeReady ||
+        !_impl->managedCanvasTransformTick || !monoStringToUtf8 || !monoFree) {
+        return snapshot;
+    }
+    std::uint8_t keepTransform = shouldKeepTransform ? 1 : 0;
+    void* arguments[] = {
+        drawModule,
+        &keepTransform,
+        &wheelSteps,
+        &navigationLeft,
+        &navigationTop,
+        &dragDeltaX,
+        &dragDeltaY,
+        &cursorX,
+        &cursorY,
+        &clientWidth,
+        &clientHeight};
+    MonoObject* result = _impl->invoke(
+        _impl->managedCanvasTransformTick,
+        nullptr,
+        arguments);
+    if (!result)
+        return snapshot;
+    const std::unique_ptr<char, MonoFreeFunction> utf8(
+        monoStringToUtf8(reinterpret_cast<MonoString*>(result)), monoFree);
+    if (!utf8)
+        return snapshot;
+    unsigned available = 0;
+    unsigned values[13]{};
+    float transform[6]{};
+    const int parsed = sscanf_s(
+        utf8.get(),
+        "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,"
+        "%f,%f,%f,%f,%f,%f",
+        &available,
+        &values[0], &values[1], &values[2], &values[3],
+        &values[4], &values[5], &values[6], &values[7],
+        &values[8], &values[9], &values[10], &values[11], &values[12],
+        &transform[0], &transform[1], &transform[2],
+        &transform[3], &transform[4], &transform[5]);
+    if (parsed != 20 || available == 0)
+        return snapshot;
+    const auto coordinate = [](unsigned value) {
+        return static_cast<std::uint16_t>(
+            std::min(value, 65535u));
+    };
+    snapshot.isAvailable = true;
+    snapshot.normalizedMapLeft = coordinate(values[0]);
+    snapshot.normalizedMapTop = coordinate(values[1]);
+    snapshot.normalizedMapWidth = coordinate(values[2]);
+    snapshot.normalizedMapHeight = coordinate(values[3]);
+    snapshot.zoomPercent = static_cast<std::uint16_t>(
+        std::clamp(values[4], 100u, 800u));
+    snapshot.normalizedCanvasLeft = coordinate(values[5]);
+    snapshot.normalizedCanvasTop = coordinate(values[6]);
+    snapshot.normalizedCanvasWidth = coordinate(values[7]);
+    snapshot.normalizedCanvasHeight = coordinate(values[8]);
+    snapshot.normalizedViewLeft = coordinate(values[9]);
+    snapshot.normalizedViewTop = coordinate(values[10]);
+    snapshot.normalizedViewWidth = coordinate(values[11]);
+    snapshot.normalizedViewHeight = coordinate(values[12]);
+    if (shouldKeepTransform && drawModule) {
+        const bool hasTransform = std::all_of(
+            std::begin(transform),
+            std::end(transform),
+            [](float value) { return std::isfinite(value); });
+        if (hasTransform) {
+            std::lock_guard<std::mutex> lock(
+                _impl->canvasPointMappingMutex);
+            auto& mapping = _impl->canvasPointMapping;
+            mapping.module = module.get();
+            mapping.isValid = true;
+            mapping.m00 = transform[0];
+            mapping.m01 = transform[1];
+            mapping.m03 = transform[2];
+            mapping.m10 = transform[3];
+            mapping.m11 = transform[4];
+            mapping.m13 = transform[5];
+        }
+    }
+    _impl->isCanvasTransformActive.store(
+        shouldKeepTransform, std::memory_order_release);
+    return snapshot;
+}
+
+bool MonoApi::isCanvasTransformActive() const noexcept {
+    return _impl->isCanvasTransformActive.load(
+        std::memory_order_acquire);
+}
+
+void MonoApi::remapCanvasTransformPoint(
+    DrawModuleRef module,
+    Vector2& point) noexcept {
+    if (!_impl->isCanvasTransformActive.load(
+            std::memory_order_acquire)) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(
+        _impl->canvasPointMappingMutex);
+    const auto& mapping = _impl->canvasPointMapping;
+    if (!mapping.isValid || mapping.module != module.get())
+        return;
+    const float sourceX =
+        mapping.m00 * point.x +
+        mapping.m01 * point.y +
+        mapping.m03;
+    const float sourceY =
+        mapping.m10 * point.x +
+        mapping.m11 * point.y +
+        mapping.m13;
+    if (!std::isfinite(sourceX) || !std::isfinite(sourceY))
+        return;
+    point.x = sourceX;
+    point.y = sourceY;
+}
+
+void MonoApi::resetCanvasTransform() {
+    _impl->isCanvasTransformActive.store(
+        false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(
+            _impl->canvasPointMappingMutex);
+        _impl->canvasPointMapping = {};
+    }
+    if (_impl->isCanvasTransformBridgeReady &&
+        _impl->managedCanvasTransformReset) {
+        _impl->invoke(_impl->managedCanvasTransformReset, nullptr);
+    }
+}
 }
