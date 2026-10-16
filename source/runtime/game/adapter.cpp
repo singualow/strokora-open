@@ -1015,4 +1015,101 @@ void MonoApi::resetPressureSession() {
 bool MonoApi::isImmersiveModeBridgeReady() const noexcept {
     return _impl->isImmersiveModeBridgeReady;
 }
+
+bool MonoApi::isReconnectDrawingReady() const noexcept {
+    return !_impl->isShuttingDown.load(std::memory_order_acquire) &&
+        (_impl->bindingGroups & Bindings::groupBit(Bindings::BridgeGroup::ReconnectDrawing)) != 0;
+}
+
+std::optional<std::string> MonoApi::tickReconnectDrawing() {
+    if (!isReconnectDrawingReady() ||
+        _impl->gameThreadId.load(std::memory_order_acquire) != GetCurrentThreadId())
+        return {};
+    if (!_impl->reconnectPauseQuery &&
+        !_impl->unbox(_impl->invoke(_impl->managedReconnectEnable, nullptr), _impl->reconnectPauseQuery))
+        throw std::runtime_error("无法启用重连绘画");
+    auto* notice = _impl->invoke(_impl->managedReconnectPollNotice, nullptr);
+    if (!notice) return std::nullopt;
+    return Bridge::readMonoString(notice);
+}
+
+void MonoApi::resetReconnectDrawing() {
+    if (_impl->gameThreadId.load(std::memory_order_acquire) == GetCurrentThreadId()) {
+        _impl->reconnectPauseQuery = nullptr;
+        _impl->invoke(_impl->managedReconnectReset, nullptr);
+    }
+}
+
+bool MonoApi::shouldIgnoreReconnectPause() {
+    if (_impl->gameThreadId.load(std::memory_order_acquire) != GetCurrentThreadId())
+        return false;
+    return _impl->reconnectPauseQuery && _impl->reconnectPauseQuery() != 0;
+}
+
+int MonoApi::beginReconnectDrawing(DrawModuleRef module) {
+    if (!module || !isReconnectDrawingReady() ||
+        _impl->gameThreadId.load(std::memory_order_acquire) != GetCurrentThreadId())
+        return 0;
+    int action = 0;
+    void* arguments[] = {module.get(), &action};
+    _impl->invoke(_impl->managedReconnectBeginDrawing, nullptr, arguments);
+    return action;
+}
+
+void MonoApi::endReconnectDrawing(bool completed) {
+    std::uint8_t normal = completed ? 1 : 0;
+    void* arguments[] = {&normal};
+    _impl->invoke(_impl->managedReconnectEndDrawing, nullptr, arguments);
+}
+
+bool MonoApi::isLobbyFullscreenReady() const noexcept {
+    return !_impl->isShuttingDown.load(std::memory_order_acquire) &&
+        (_impl->bindingGroups & Bindings::groupBit(Bindings::BridgeGroup::LobbyFullscreen)) != 0;
+}
+
+int MonoApi::tickLobbyFullscreen(bool inputAvailable) {
+    if (!isLobbyFullscreenReady() ||
+        _impl->gameThreadId.load(std::memory_order_acquire) != GetCurrentThreadId())
+        return -1;
+    int input = inputAvailable ? 1 : 0, result = -1;
+    void* arguments[] = {&input};
+    _impl->unbox(_impl->invoke(_impl->managedLobbyFullscreenTick, nullptr, arguments), result);
+    return result;
+}
+
+bool MonoApi::commitLobbyFullscreen() {
+    if (!isLobbyFullscreenReady() ||
+        _impl->gameThreadId.load(std::memory_order_acquire) != GetCurrentThreadId())
+        return false;
+    int result = 0;
+    return _impl->unbox(_impl->invoke(_impl->managedLobbyFullscreenCommit, nullptr), result) && result == 1;
+}
+
+void MonoApi::resetLobbyFullscreen() {
+    if (_impl->gameThreadId.load(std::memory_order_acquire) == GetCurrentThreadId())
+        _impl->invoke(_impl->managedLobbyFullscreenReset, nullptr);
+}
+
+int MonoApi::lobbyFullscreenPoint(DrawModuleRef module, Events::Vector2& point) {
+    if (!isLobbyFullscreenReady() ||
+        _impl->gameThreadId.load(std::memory_order_acquire) != GetCurrentThreadId())
+        return -1;
+    void* arguments[] = {module.get(), &point};
+    int result = 0;
+    _impl->unbox(_impl->invoke(_impl->managedLobbyFullscreenPoint, nullptr, arguments), result);
+    return result;
+}
+
+bool MonoApi::tryGetGameViewport(std::uint32_t& width, std::uint32_t& height) {
+    width = height = 0;
+    std::int64_t packed = 0;
+    if (!isReady() || _impl->gameThreadId.load(std::memory_order_acquire) != GetCurrentThreadId() ||
+        !_impl->managedImmersiveGetViewportSize ||
+        !_impl->unbox(_impl->invoke(_impl->managedImmersiveGetViewportSize, nullptr), packed))
+        return false;
+    const auto bits = static_cast<std::uint64_t>(packed);
+    width = static_cast<std::uint32_t>(bits);
+    height = static_cast<std::uint32_t>(bits >> 32);
+    return width > 0 && height > 0;
+}
 }
