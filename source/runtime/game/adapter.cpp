@@ -920,4 +920,99 @@ void MonoApi::setPersistenceService(
     PersistenceService* persistence) noexcept {
     _persistence = persistence;
 }
+
+
+
+
+bool MonoApi::isLevelUnlockBridgeReady() const noexcept {
+    return _impl->isLevelUnlockBridgeReady && !_impl->isShuttingDown.load();
+}
+
+bool MonoApi::isLassoReady() const noexcept {
+    return !_impl->isShuttingDown.load() && (_impl->bindingGroups & Bindings::groupBit(Bindings::BridgeGroup::LassoErase));
+}
+
+bool MonoApi::activateLasso(MultiEraserRef eraser) {
+    void* args[] = {eraser.get()};
+    bool handled = false;
+    return _impl->unbox(_impl->invoke(_impl->managedLassoActivate, nullptr, args), handled) && handled;
+}
+
+bool MonoApi::eraseLassoBatchItem(DrawModuleRef module, DrawableRef item) {
+    void* args[] = {module.get(), item.get()};
+    bool handled = false;
+    if (!_impl->unbox(_impl->invoke(_impl->managedLassoEraseBatchItem, nullptr, args), handled))
+        throw std::runtime_error("套索删除未完整完成");
+    return handled;
+}
+
+bool MonoApi::updateLasso(MultiEraserRef eraser, bool inputAvailable) {
+    std::uint8_t available = inputAvailable;
+    void* arguments[] = {eraser.get(), &available};
+    bool result = false;
+    if (!_impl->unbox(_impl->invoke(_impl->managedLassoUpdate, nullptr, arguments), result))
+        throw std::runtime_error("套索删除失败");
+    return result;
+}
+
+void MonoApi::restoreNativeEraser() { _impl->invoke(_impl->managedLassoRestore, nullptr); }
+
+void MonoApi::resetLasso() { _impl->invoke(_impl->managedLassoReset, nullptr); }
+
+bool MonoApi::isButtonLimitsBridgeReady() const noexcept {
+    return !_impl->isShuttingDown.load() &&
+        (_impl->bindingGroups & Bindings::groupBit(Bindings::BridgeGroup::ButtonLimits)) != 0;
+}
+
+bool MonoApi::isFillManagementReady() const noexcept {
+    return !_impl->isShuttingDown.load() &&
+        (_impl->bindingGroups & Bindings::groupBit(Bindings::BridgeGroup::FillManagement)) != 0;
+}
+void MonoApi::resetFillManagement() {
+    if (isFillManagementReady()) {
+        _impl->invoke(_impl->managedFillReset, nullptr);
+    }
+}
+
+float MonoApi::tickFill(DrawModuleRef module, int clientWidth, int clientHeight, bool cursorPreview) {
+    if (!isFillManagementReady()) return 0;
+    std::uint8_t preview = cursorPreview ? 1 : 0;
+    void* args[] = {toMonoObject(module), &clientWidth, &clientHeight, &preview};
+    float pixels = 0;
+    _impl->unbox(_impl->invoke(_impl->managedFillTick, nullptr, args), pixels);
+    return std::isfinite(pixels) && pixels > 0 ? pixels : 0;
+}
+
+void MonoApi::observeFillRecolor(SelectiveFillableRef selector) {
+    if (!isFillManagementReady() || !selector) return;
+    void* args[] = {toMonoObject(selector)};
+    _impl->invoke(_impl->managedFillObserveRecolor, nullptr, args);
+}
+
+Core::Result MonoApi::applyLevelUnlock(bool enabled) {
+    if (!isLevelUnlockBridgeReady()) return Core::Result::failure("房间等级选择桥已关闭或不可用");
+    std::uint8_t value = enabled ? 1 : 0;
+    void* arguments[] = {&value};
+    int applied = 0;
+    return _impl->unbox(_impl->invoke(_impl->managedLevelUnlockApply, nullptr, arguments), applied) && applied
+        ? Core::Result::ok() : Core::Result::failure("房间等级选择范围更新失败");
+}
+
+Core::Result MonoApi::applyButtonLimits(bool enabled) {
+    if (!isButtonLimitsBridgeReady()) return Core::Result::failure("游戏按钮冷却桥已关闭或不可用");
+    std::uint8_t value = enabled ? 1 : 0;
+    void* arguments[] = {&value};
+    int applied = 0;
+    return _impl->unbox(_impl->invoke(_impl->managedButtonLimitsApply, nullptr, arguments), applied) && applied
+        ? Core::Result::ok() : Core::Result::failure("游戏按钮点击限制更新失败");
+}
+
+void MonoApi::resetPressureSession() {
+    if (_impl->gameThreadId.load(std::memory_order_acquire) == GetCurrentThreadId())
+        _impl->invoke(_impl->managedResetSession, nullptr);
+}
+
+bool MonoApi::isImmersiveModeBridgeReady() const noexcept {
+    return _impl->isImmersiveModeBridgeReady;
+}
 }
