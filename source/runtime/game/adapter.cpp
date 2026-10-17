@@ -1234,4 +1234,133 @@ void MonoApi::resetImmersiveMode() {
         _impl->managedImmersiveReset,
         nullptr);
 }
+
+bool MonoApi::applyNativeRoomPrivacy(bool isHidden) {
+    if (!_impl->isPrivacyBridgeReady ||
+        !_impl->managedPrivacyApplyRoomCode) {
+        return false;
+    }
+    int hidden = isHidden ? 1 : 0;
+    void* arguments[] = {&hidden};
+    int applied = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedPrivacyApplyRoomCode,
+                   nullptr,
+                   arguments),
+               applied) &&
+        applied != 0;
+}
+
+void MonoApi::preparePrivacyPlayerName(
+    PlayerNameOwnerRef owner,
+    ManagedStringRef playerName,
+    bool isSelf) {
+    MonoObject* target = toMonoObject(owner);
+    MonoObject* name = toMonoObject(playerName);
+    if (!_impl->isPrivacyBridgeReady || !target || !name)
+        return;
+
+    int selfFlag = isSelf ? 1 : 0;
+    void* arguments[] = {target, name, &selfFlag};
+    _impl->invoke(
+        _impl->managedPrivacyPreparePlayerName,
+        nullptr,
+        arguments);
+}
+
+void MonoApi::tickPrivacy() {
+    if (!_impl->isPrivacyBridgeReady)
+        return;
+    _impl->invoke(_impl->managedPrivacyTick, nullptr);
+}
+
+
+void MonoApi::resetPrivacyPresentation() {
+    if (!_impl->isPrivacyBridgeReady)
+        return;
+    _impl->invoke(
+        _impl->managedPrivacyResetPresentation,
+        nullptr);
+}
+
+Core::Result MonoApi::setGameMouseEnabled(bool isEnabled) {
+    if (!monoGetRootDomain || !monoThreadAttach ||
+        !monoImageLoaded || !monoClassFromName ||
+        !monoClassGetMethodFromName ||
+        !monoRuntimeInvoke) {
+        return Core::Result::failure(
+            "managed mouse input API is unavailable");
+    }
+
+    Bridge::attachThread();
+    MonoMethod* getCurrentMouse = _impl->nativeMethod(Bindings::NativeMethod::CurrentMouse);
+    MonoMethod* enableMouse = _impl->nativeMethod(Bindings::NativeMethod::EnableDevice);
+    MonoMethod* disableMouse = _impl->nativeMethod(Bindings::NativeMethod::DisableDevice);
+    MonoMethod* resetMouse = _impl->nativeMethod(Bindings::NativeMethod::ResetDevice);
+    if (!getCurrentMouse || !enableMouse || !disableMouse || !resetMouse) {
+        return Core::Result::failure("Unity InputSystem mouse control API is incomplete");
+    }
+    MonoObject* exception = nullptr;
+    MonoObject* mouse = monoRuntimeInvoke(
+        getCurrentMouse, nullptr, nullptr, &exception);
+    if (!mouse || exception) {
+        return Core::Result::failure(
+            "Unity InputSystem current mouse is unavailable");
+    }
+
+    if (isEnabled) {
+        void* arguments[] = {mouse};
+        exception = nullptr;
+        monoRuntimeInvoke(
+            enableMouse, nullptr, arguments, &exception);
+    } else {
+        bool resetAllControls = true;
+        void* resetArguments[] = {mouse, &resetAllControls};
+        exception = nullptr;
+        monoRuntimeInvoke(
+            resetMouse, nullptr, resetArguments, &exception);
+        if (!exception) {
+            bool keepSendingEvents = false;
+            void* arguments[] = {mouse, &keepSendingEvents};
+            monoRuntimeInvoke(
+                disableMouse, nullptr, arguments, &exception);
+        }
+    }
+    if (exception) {
+        return Core::Result::failure(
+            isEnabled
+                ? "failed to enable managed mouse input"
+                : "failed to disable managed mouse input");
+    }
+    _impl->log(isEnabled
+        ? "GUI mouse capture: game input enabled"
+        : "GUI mouse capture: game input disabled");
+    return Core::Result::ok();
+}
+
+Core::Result MonoApi::setRoomCodeHidden(bool isHidden) {
+    if (!_impl->isPrivacyBridgeReady || !_persistence)
+        return Core::Result::failure("隐私桥不可用");
+    return _persistence->setRoomPrivacy(isHidden);
+}
+
+Core::Result MonoApi::setNameHidden(bool isHidden) {
+    if (!_impl->isPrivacyBridgeReady ||
+        !_impl->managedPrivacyApplyName) {
+        return Core::Result::failure("隐私桥不可用");
+    }
+    int hidden = isHidden ? 1 : 0;
+    void* arguments[] = {&hidden};
+    int applied = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedPrivacyApplyName,
+                   nullptr,
+                   arguments),
+               applied) &&
+            applied != 0
+        ? Core::Result::ok()
+        : Core::Result::failure("游戏名隐私更新失败");
+}
 }
