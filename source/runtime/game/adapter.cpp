@@ -1112,4 +1112,126 @@ bool MonoApi::tryGetGameViewport(std::uint32_t& width, std::uint32_t& height) {
     height = static_cast<std::uint32_t>(bits >> 32);
     return width > 0 && height > 0;
 }
+
+Capabilities::ImmersiveSnapshot MonoApi::tickImmersiveMode() {
+    Capabilities::ImmersiveSnapshot snapshot;
+    if (!_impl->isImmersiveModeBridgeReady ||
+        !_impl->managedImmersiveTick) {
+        return snapshot;
+    }
+
+    std::uint8_t collectDiagnostics = 0;
+    if (_impl->logger && _impl->managedImmersiveGetAnchorDiagnostics && monoStringToUtf8) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= _impl->nextImmersiveDiagnosticsAt) {
+            _impl->nextImmersiveDiagnosticsAt = now + 1000;
+            collectDiagnostics = 1;
+        }
+    }
+    void* tickArguments[] = {&collectDiagnostics};
+    std::int64_t packed = 0;
+    if (!_impl->unbox(
+            _impl->invoke(
+                _impl->managedImmersiveTick,
+                nullptr, tickArguments),
+            packed)) {
+        return snapshot;
+    }
+
+    if (!tryGetGameViewport(snapshot.viewportWidth, snapshot.viewportHeight)) {
+        return snapshot;
+    }
+
+    if (collectDiagnostics) {
+        MonoObject* value = _impl->invoke(
+            _impl->managedImmersiveGetAnchorDiagnostics,
+            nullptr);
+        if (value) {
+            char* utf8 = monoStringToUtf8(
+                reinterpret_cast<MonoString*>(value));
+            if (utf8) {
+                std::string diagnostics(utf8);
+                if (monoFree)
+                    monoFree(utf8);
+                if (diagnostics !=
+                    _impl->lastImmersiveAnchorDiagnostics) {
+                    _impl->lastImmersiveAnchorDiagnostics = diagnostics;
+                    _impl->log(
+                        "Immersive toolbar probe: " +
+                        diagnostics.substr(0, 1500));
+                }
+            }
+        }
+    }
+
+    const std::uint64_t bits =
+        static_cast<std::uint64_t>(packed);
+    snapshot.isAvailable = (bits & UINT64_C(1)) != 0;
+    snapshot.isHidden = (bits & UINT64_C(2)) != 0;
+    snapshot.isAnchorValid = (bits & UINT64_C(4)) != 0;
+    snapshot.normalizedAnchorX = static_cast<std::uint16_t>(
+        (bits >> 3) & UINT64_C(0xffff));
+    snapshot.normalizedToggleTop = static_cast<std::uint16_t>(
+        (bits >> 19) & UINT64_C(0xffff));
+    const std::uint16_t packedTimer = static_cast<std::uint16_t>(
+        (bits >> 35) & UINT64_C(0xffff));
+    snapshot.remainingSeconds = static_cast<std::uint16_t>(
+        packedTimer & UINT16_C(0x7fff));
+    snapshot.hasTimer = (bits & (UINT64_C(1) << 51)) != 0;
+    const std::uint64_t compactTimerTop =
+        (bits >> 52) & UINT64_C(0x0fff);
+    snapshot.normalizedTimerTop = static_cast<std::uint16_t>(
+        (compactTimerTop * UINT64_C(0xffff) + UINT64_C(0x07ff)) /
+        UINT64_C(0x0fff));
+    return snapshot;
+}
+
+bool MonoApi::setImmersiveModeHidden(bool isHidden) {
+    if (!_impl->isImmersiveModeBridgeReady ||
+        !_impl->managedImmersiveSetHidden) {
+        return false;
+    }
+
+    int hidden = isHidden ? 1 : 0;
+    int result = 0;
+    void* arguments[] = {&hidden};
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedImmersiveSetHidden,
+                   nullptr,
+                   arguments),
+               result) &&
+           result != 0;
+}
+
+bool MonoApi::setImmersiveModeOptions(
+    bool blockChat,
+    bool keepDrawingTools) {
+    if (!_impl->isImmersiveModeBridgeReady ||
+        !_impl->managedImmersiveSetOptions) {
+        return false;
+    }
+
+    int block = blockChat ? 1 : 0;
+    int keepTools = keepDrawingTools ? 1 : 0;
+    int result = 0;
+    void* arguments[] = {&block, &keepTools};
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedImmersiveSetOptions,
+                   nullptr,
+                   arguments),
+               result) &&
+           result != 0;
+}
+
+void MonoApi::resetImmersiveMode() {
+    if (!_impl->isImmersiveModeBridgeReady ||
+        !_impl->managedImmersiveReset) {
+        return;
+    }
+    _impl->invoke(
+        _impl->managedImmersiveReset,
+        nullptr);
+}
 }
