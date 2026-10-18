@@ -1363,4 +1363,191 @@ Core::Result MonoApi::setNameHidden(bool isHidden) {
         ? Core::Result::ok()
         : Core::Result::failure("游戏名隐私更新失败");
 }
+
+bool MonoApi::persistenceHasKey(std::string_view key) {
+    if (key.empty() ||
+        !_impl->isPersistenceBridgeReady ||
+        !_impl->managedPersistenceHasKey ||
+        !_impl->domain ||
+        !monoStringNew) {
+        return false;
+    }
+
+    const std::string ownedKey(key);
+    MonoString* managedKey =
+        monoStringNew(_impl->domain, ownedKey.c_str());
+    if (!managedKey)
+        return false;
+
+    void* arguments[] = {managedKey};
+    int found = 0;
+    return _impl->unbox(
+        _impl->invoke(
+            _impl->managedPersistenceHasKey,
+            nullptr,
+            arguments),
+        found) &&
+        found != 0;
+}
+
+int MonoApi::persistenceLoadInt(
+    std::string_view key,
+    int fallback) {
+    if (key.empty() ||
+        !_impl->isPersistenceBridgeReady ||
+        !_impl->managedPersistenceLoadInt ||
+        !_impl->domain ||
+        !monoStringNew) {
+        return fallback;
+    }
+
+    const std::string ownedKey(key);
+    MonoString* managedKey =
+        monoStringNew(_impl->domain, ownedKey.c_str());
+    if (!managedKey)
+        return fallback;
+
+    int result = fallback;
+    void* arguments[] = {managedKey, &fallback};
+    _impl->unbox(
+        _impl->invoke(
+            _impl->managedPersistenceLoadInt,
+            nullptr,
+            arguments),
+        result);
+    return result;
+}
+
+std::string MonoApi::persistenceLoadString(std::string_view key) {
+    if (key.empty() ||
+        !_impl->isPersistenceBridgeReady ||
+        !_impl->managedPersistenceLoadString ||
+        !_impl->domain ||
+        !monoStringNew ||
+        !monoStringToUtf8 || !monoFree) {
+        return {};
+    }
+
+    const std::string ownedKey(key);
+    MonoString* managedKey =
+        monoStringNew(_impl->domain, ownedKey.c_str());
+    if (!managedKey)
+        return {};
+
+    void* arguments[] = {managedKey};
+    MonoObject* result = _impl->invoke(
+        _impl->managedPersistenceLoadString,
+        nullptr,
+        arguments);
+    if (!result)
+        return {};
+
+    const std::unique_ptr<char, MonoFreeFunction> utf8(
+        monoStringToUtf8(reinterpret_cast<MonoString*>(result)), monoFree);
+    if (!utf8)
+        return {};
+    constexpr std::size_t ConMaximumRawSettingBytes = 4096;
+    const std::size_t length = strnlen_s(utf8.get(), ConMaximumRawSettingBytes + 1);
+    if (length > ConMaximumRawSettingBytes)
+        return {};
+    return std::string(utf8.get(), length);
+}
+
+ShortcutSnapshot MonoApi::gameShortcutBindings() {
+    if (!_impl->isPersistenceBridgeReady ||
+        !_impl->managedReadGameShortcuts ||
+        !monoStringToUtf8 || !monoFree) {
+        return {};
+    }
+
+    MonoObject* result = _impl->invoke(
+        _impl->managedReadGameShortcuts,
+        nullptr);
+    if (!result)
+        return {};
+
+    const std::unique_ptr<char, MonoFreeFunction> utf8(
+        monoStringToUtf8(reinterpret_cast<MonoString*>(result)), monoFree);
+    if (!utf8)
+        return {};
+    constexpr std::size_t ConMaximumShortcutSnapshotBytes = 4096;
+    const std::size_t length = strnlen_s(utf8.get(), ConMaximumShortcutSnapshotBytes + 1);
+    if (length > ConMaximumShortcutSnapshotBytes)
+        return {};
+    return decodeGameShortcuts(std::string_view(utf8.get(), length));
+}
+
+bool MonoApi::persistenceStoreInt(
+    std::string_view key,
+    int value) {
+    if (key.empty() ||
+        !_impl->isPersistenceBridgeReady ||
+        !_impl->managedPersistenceStoreInt ||
+        !_impl->domain ||
+        !monoStringNew) {
+        return false;
+    }
+
+    const std::string ownedKey(key);
+    MonoString* managedKey =
+        monoStringNew(_impl->domain, ownedKey.c_str());
+    if (!managedKey)
+        return false;
+
+    void* arguments[] = {managedKey, &value};
+    int saved = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedPersistenceStoreInt,
+                   nullptr,
+                   arguments),
+               saved) &&
+        saved != 0;
+}
+
+bool MonoApi::persistenceStoreString(
+    std::string_view key,
+    std::string_view value) {
+    constexpr std::size_t ConMaximumRawSettingBytes = 4096;
+    if (key.empty() || value.size() > ConMaximumRawSettingBytes ||
+        !_impl->isPersistenceBridgeReady ||
+        !_impl->managedPersistenceStoreString ||
+        !_impl->domain ||
+        !monoStringNew) {
+        return false;
+    }
+
+    const std::string ownedKey(key);
+    const std::string ownedValue(value);
+    MonoString* managedKey =
+        monoStringNew(_impl->domain, ownedKey.c_str());
+    MonoString* managedValue =
+        monoStringNew(_impl->domain, ownedValue.c_str());
+    if (!managedKey || !managedValue)
+        return false;
+
+    void* arguments[] = {managedKey, managedValue};
+    int saved = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedPersistenceStoreString,
+                   nullptr,
+                   arguments),
+               saved) &&
+        saved != 0;
+}
+
+bool MonoApi::persistenceFlush() {
+    if (!_impl->isPersistenceBridgeReady ||
+        !_impl->managedPersistenceFlush) {
+        return false;
+    }
+    int flushed = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedPersistenceFlush,
+                   nullptr),
+               flushed) &&
+        flushed != 0;
+}
 }
