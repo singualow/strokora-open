@@ -1550,4 +1550,165 @@ bool MonoApi::persistenceFlush() {
                flushed) &&
         flushed != 0;
 }
+
+bool MonoApi::isReady() const noexcept {
+    return _impl->isReady.load(std::memory_order_acquire) &&
+           !_impl->isShuttingDown.load(
+               std::memory_order_acquire);
+}
+
+DrawModuleRef MonoApi::drawModule() {
+    return DrawModuleRef(
+        MonoAccess::stateProperty(_impl->bindings, nullptr, Bindings::StateGetter::ActiveDrawModule));
+}
+
+bool MonoApi::isBrushSize(
+    PersistentIntRef object) const noexcept {
+    return toMonoObject(object) == _impl->brushSizeObject;
+}
+
+int MonoApi::persistentIntValue(
+    PersistentIntRef object) {
+    MonoObject* persistentInt = toMonoObject(object);
+    int value = 0;
+    if (!persistentInt ||
+        !_impl->persistentIntGetter ||
+        !_impl->unbox(
+            _impl->invoke(
+                _impl->persistentIntGetter,
+                persistentInt),
+            value)) {
+        return isBrushSize(object)
+            ? _impl->brushValue
+            : 0;
+    }
+    return value;
+}
+
+void MonoApi::rememberBrushValue(int value) noexcept {
+    _impl->brushValue = std::clamp(value, 1, 99);
+}
+
+bool MonoApi::setBrushRangeEnabled(bool isEnabled) {
+    if (!_impl->managedConfigureBrushRange ||
+        !_impl->brushSizeObject) {
+        return false;
+    }
+    std::uint8_t enabledValue = isEnabled ? 1 : 0;
+    void* arguments[] = {
+        _impl->brushSizeObject,
+        nullptr,
+        &enabledValue};
+    std::uint8_t configured = 0;
+    const bool isApplied = _impl->unbox(
+        _impl->invoke(
+            _impl->managedConfigureBrushRange,
+            nullptr,
+            arguments),
+        configured) &&
+        configured != 0;
+    if (isApplied) {
+        brushSize();
+        _impl->log(isEnabled
+            ? "Game runtime brush range: 1-99"
+            : "Game runtime brush range: native restored");
+    }
+    return isApplied;
+}
+
+int MonoApi::brushSize() {
+    if (!_impl->brushSizeObject)
+        return _impl->brushValue;
+    const int value = persistentIntValue(
+        PersistentIntRef(_impl->brushSizeObject));
+    rememberBrushValue(value);
+    return _impl->brushValue;
+}
+
+void MonoApi::setBrushSize(int value) {
+    if (!_impl->brushSizeObject ||
+        !_impl->persistentIntClass) {
+        return;
+    }
+    value = std::clamp(value, 1, 99);
+    MonoMethod* setter = _impl->nativeMethod(Bindings::NativeMethod::SetInt);
+    void* arguments[] = {&value};
+    _impl->invoke(
+        setter, _impl->brushSizeObject, arguments);
+}
+
+void MonoApi::configureBrushSlider(
+    ScrollBrushRef object) {
+    MonoObject* scroll = toMonoObject(object);
+    if (!scroll || !monoObjectGetClass)
+        return;
+
+    MonoObject* slider = nullptr;
+    if (!_impl->readField(
+            scroll,
+            _impl->nativeField(Bindings::NativeField::BrushSlider),
+            slider) ||
+        !slider) {
+        return;
+    }
+
+    std::uint8_t enabledValue = 1;
+    void* arguments[] = {
+        _impl->brushSizeObject,
+        slider,
+        &enabledValue};
+    _impl->invoke(
+        _impl->managedConfigureBrushRange,
+        nullptr,
+        arguments);
+    if (_impl->managedApplyBrushKeyboardShortcuts) {
+        void* shortcutArguments[] = {scroll, slider};
+        _impl->invoke(
+            _impl->managedApplyBrushKeyboardShortcuts,
+            nullptr,
+            shortcutArguments);
+    }
+}
+
+void MonoApi::applyBrushToCurrentLine(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    MonoObject* line = nullptr;
+    if (!drawModule ||
+        !_impl->readField(
+            drawModule,
+            _impl->lineInProgressField,
+            line) ||
+        !line) {
+        return;
+    }
+    applyBrushToDrawable(DrawableRef(line));
+}
+
+void MonoApi::applyBrushToDrawable(
+    DrawableRef drawable) {
+    MonoObject* object = toMonoObject(drawable);
+    if (!object)
+        return;
+    const std::uint8_t brush =
+        static_cast<std::uint8_t>(brushSize());
+    void* arguments[] = {
+        const_cast<std::uint8_t*>(&brush)};
+    _impl->invoke(
+        _impl->drawableSetBrushSize,
+        object,
+        arguments);
+}
+
+int MonoApi::loadBrushSlot(
+    int slot, int defaultValue) {
+    return _persistence
+        ? _persistence->loadBrushSlot(slot, defaultValue)
+        : std::clamp(defaultValue, 1, 99);
+}
+
+void MonoApi::saveBrushSlot(int slot, int value) {
+    if (_persistence)
+        _persistence->saveBrushSlot(slot, value);
+}
 }
