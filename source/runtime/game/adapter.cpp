@@ -1711,4 +1711,72 @@ void MonoApi::saveBrushSlot(int slot, int value) {
     if (_persistence)
         _persistence->saveBrushSlot(slot, value);
 }
+
+bool MonoApi::isStraightLineReady() const noexcept {
+    return _impl->managedBeginStraightLine && _impl->managedStraightenLine && _impl->managedResetStraightLine;
+}
+
+bool MonoApi::beginStraightLine(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule || !_impl->managedBeginStraightLine)
+        return false;
+    void* arguments[] = {drawModule};
+    bool isPrepared = false;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedBeginStraightLine,
+                   nullptr,
+                   arguments),
+               isPrepared) &&
+           isPrepared;
+}
+
+bool MonoApi::straightenCurrentLine(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule || !_impl->managedStraightenLine)
+        return false;
+    void* arguments[] = {drawModule};
+    bool isStraightened = false;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedStraightenLine,
+                   nullptr,
+                   arguments),
+               isStraightened) &&
+           isStraightened;
+}
+
+void MonoApi::resetStraightLine() {
+    if (_impl->gameThreadId.load(std::memory_order_acquire) == GetCurrentThreadId())
+        _impl->invoke(_impl->managedResetStraightLine, nullptr);
+}
+
+bool MonoApi::isStrokeSmoothingReady() const noexcept {
+    return (_impl->bindingGroups & Bindings::groupBit(Bindings::BridgeGroup::StrokeSmoothing)) != 0;
+}
+
+bool MonoApi::beginStrokeSmoothing(DrawModuleRef module, int strengthPercent) {
+    if (!module || _impl->gameThreadId.load(std::memory_order_acquire) != GetCurrentThreadId())
+        return false;
+    std::int32_t strength = strengthPercent;
+    void* arguments[] = {toMonoObject(module), &strength};
+    bool active = false;
+    return _impl->unbox(_impl->invoke(_impl->managedBeginStrokeSmoothing, nullptr, arguments), active) && active;
+}
+
+bool MonoApi::observeStrokeSmoothing(DrawModuleRef module, bool observeAppend) {
+    if (!module || _impl->gameThreadId.load(std::memory_order_acquire) != GetCurrentThreadId())
+        return false;
+    std::uint8_t append = observeAppend ? 1 : 0;
+    void* arguments[] = {toMonoObject(module), &append};
+    bool active = false;
+    return _impl->unbox(_impl->invoke(_impl->managedObserveStrokeSmoothing, nullptr, arguments), active) && active;
+}
+
+void MonoApi::resetStrokeSmoothing() {
+    if (_impl->gameThreadId.load(std::memory_order_acquire) == GetCurrentThreadId())
+        _impl->invoke(_impl->managedResetStrokeSmoothing, nullptr);
+}
 }
