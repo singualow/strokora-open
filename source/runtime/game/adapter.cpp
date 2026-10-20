@@ -1779,4 +1779,114 @@ void MonoApi::resetStrokeSmoothing() {
     if (_impl->gameThreadId.load(std::memory_order_acquire) == GetCurrentThreadId())
         _impl->invoke(_impl->managedResetStrokeSmoothing, nullptr);
 }
+
+int MonoApi::tickNativeLayers(
+    DrawModuleRef module, int defaultLayerId) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersTick) {
+        return -1;
+    }
+    void* arguments[] = {
+        drawModule, &defaultLayerId};
+    int result = -1;
+    _impl->unbox(
+        _impl->invoke(
+            _impl->managedLayersTick, nullptr, arguments),
+        result);
+    return result;
+}
+
+bool MonoApi::isNativeLayerChainModule(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersIsChainModule) {
+        return false;
+    }
+
+    void* arguments[] = {drawModule};
+    bool result = false;
+    _impl->unbox(
+        _impl->invoke(
+            _impl->managedLayersIsChainModule,
+            nullptr,
+            arguments),
+        result);
+    return result;
+}
+
+bool MonoApi::isPointerOverNativeLayerDrawSurface(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersIsPointerOverDrawSurface) {
+        return false;
+    }
+
+    void* arguments[] = {drawModule};
+    bool result = false;
+    _impl->unbox(
+        _impl->invoke(
+            _impl->managedLayersIsPointerOverDrawSurface,
+            nullptr,
+            arguments),
+        result);
+    return result;
+}
+
+bool MonoApi::tryGetNativeLayerExpandHintAnchor(
+    Capabilities::LayerHintAnchor& anchor) {
+    anchor = {};
+    if (!_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersGetExpandHintAnchor) {
+        return false;
+    }
+
+    std::int64_t packed = 0;
+    std::int32_t viewportWidth = 0, viewportHeight = 0;
+    void* arguments[] = {&viewportWidth, &viewportHeight};
+    if (!_impl->unbox(
+            _impl->invoke(
+                _impl->managedLayersGetExpandHintAnchor,
+                nullptr, arguments),
+            packed) || viewportWidth <= 0 || viewportHeight <= 0) {
+        return false;
+    }
+
+    const std::uint64_t bits =
+        static_cast<std::uint64_t>(packed);
+    if ((bits & UINT64_C(1)) == 0)
+        return false;
+    anchor.centerX = static_cast<std::uint16_t>(
+        (bits >> 1) & UINT64_C(0xffff));
+    anchor.centerY = static_cast<std::uint16_t>(
+        (bits >> 17) & UINT64_C(0xffff));
+    anchor.isBadgeCenter = (bits & (UINT64_C(1) << 33)) != 0;
+    anchor.viewportWidth = static_cast<std::uint32_t>(viewportWidth);
+    anchor.viewportHeight = static_cast<std::uint32_t>(viewportHeight);
+    return true;
+}
+
+bool MonoApi::readNativeLayerDocument(DrawModuleRef module, Capabilities::LayerDocumentSnapshot& snapshot) {
+    if (!module || !_impl->isNativeLayerBridgeReady || !_impl->managedLayersDocumentSnapshot ||
+        !monoArrayLength || !monoArrayAddrWithSize) return false;
+    void* arguments[] = {toMonoObject(module)};
+    auto* values = reinterpret_cast<MonoArray*>(_impl->invoke(_impl->managedLayersDocumentSnapshot, nullptr, arguments));
+    if (!values) return false;
+    const int count = monoArrayLength(values);
+    if (count != 14) return false;
+    std::vector<std::int64_t> copied;
+    copied.reserve(static_cast<std::size_t>(count));
+    for (int index = 0; index < count; ++index) {
+        const auto* value = monoArrayAddrWithSize(values, sizeof(std::int64_t), index);
+        if (!value) return false;
+        std::int64_t item = 0;
+        std::memcpy(&item, value, sizeof(item));
+        copied.push_back(item);
+    }
+    return Capabilities::decodeLayerDocumentSnapshot(copied, snapshot);
+}
 }
