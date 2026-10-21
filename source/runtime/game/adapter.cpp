@@ -2069,4 +2069,116 @@ bool MonoApi::shouldSuppressFillRecolor(SelectiveFillableRef selector) {
     bool result = false;
     return _impl->unbox(_impl->invoke(_impl->managedLayersSuppressFillRecolor, nullptr, arguments), result) && result;
 }
+
+bool MonoApi::finishComicShape(ShapeCreatorRef creator) {
+    if (!creator || !_impl->isNativeLayerBridgeReady) return false;
+    std::int32_t handled = 0;
+    void* arguments[] = {toMonoObject(creator), &handled};
+    _impl->invoke(_impl->managedLayersFinishComicShape, nullptr, arguments);
+    return handled != 0;
+}
+
+bool MonoApi::usesNativeLayerPreciseClear(DrawModuleRef module) {
+    if (!module || !_impl->isNativeLayerBridgeReady || !_impl->managedLayersUsesPreciseClear) return false;
+    void* arguments[] = {toMonoObject(module)};
+    bool result = false;
+    return _impl->unbox(_impl->invoke(_impl->managedLayersUsesPreciseClear, nullptr, arguments), result) && result;
+}
+
+bool MonoApi::suppressHiddenNativeLayerMessage(SyncControllerRef controller, PartyMessageRef message) {
+    if (!controller || !message || !_impl->isNativeLayerBridgeReady || !_impl->managedLayersSuppressHiddenMessage) return false;
+    void* arguments[] = {toMonoObject(controller), toMonoObject(message)};
+    bool result = false;
+    return _impl->unbox(_impl->invoke(_impl->managedLayersSuppressHiddenMessage, nullptr, arguments), result) && result;
+}
+
+Capabilities::LayerClearOperation MonoApi::beginNativeLayerClear(
+    DrawModuleRef module, bool isSync) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersBeginClear) {
+        return {};
+    }
+    const std::uint8_t synchronize = isSync ? 1 : 0;
+    void* arguments[] = {
+        drawModule,
+        const_cast<std::uint8_t*>(&synchronize)};
+    std::int64_t operation = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedLayersBeginClear,
+                   nullptr,
+                   arguments),
+               operation) ? Capabilities::LayerClearOperation{operation} : Capabilities::LayerClearOperation{};
+}
+
+void MonoApi::completeNativeLayerClear(
+    DrawModuleRef module, Capabilities::LayerClearOperation operation, bool isOriginalCalled) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersCompleteClear) {
+        return;
+    }
+    const std::uint8_t called =
+        isOriginalCalled ? 1 : 0;
+    void* arguments[] = {
+        drawModule,
+        &operation.value,
+        const_cast<std::uint8_t*>(&called)};
+    _impl->invoke(_impl->managedLayersCompleteClear, nullptr, arguments);
+}
+
+std::string MonoApi::nativeLayerStatus() {
+    if (!_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersGetStatus ||
+        !monoStringToUtf8) {
+        return "图层桥不可用";
+    }
+    MonoObject* result = _impl->invoke(
+        _impl->managedLayersGetStatus, nullptr);
+    if (!result)
+        return "图层状态不可用";
+    char* utf8 = monoStringToUtf8(
+        reinterpret_cast<MonoString*>(result));
+    if (!utf8)
+        return "图层状态不可用";
+    std::string value(utf8);
+    if (monoFree)
+        monoFree(utf8);
+    return value;
+}
+
+void MonoApi::resetNativeLayers() {
+    if (!_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersRestoreReset) {
+        return;
+    }
+    _impl->invoke(
+        _impl->managedLayersRestoreReset, nullptr);
+}
+
+bool MonoApi::loadNativeLayerPanelGeometry(std::uint16_t& normalizedX,
+    std::uint16_t& normalizedY,
+    std::uint16_t& normalizedWidth,
+    std::uint16_t& normalizedHeight) {
+    return _persistence &&
+        _persistence->loadNativeLayerPanelGeometry(normalizedX,
+            normalizedY,
+            normalizedWidth,
+            normalizedHeight);
+}
+
+void MonoApi::saveNativeLayerPanelGeometry(std::uint16_t normalizedX,
+    std::uint16_t normalizedY,
+    std::uint16_t normalizedWidth,
+    std::uint16_t normalizedHeight) {
+    if (_persistence) {
+        _persistence->saveNativeLayerPanelGeometry(normalizedX,
+            normalizedY,
+            normalizedWidth,
+            normalizedHeight);
+    }
+}
 }
