@@ -2008,4 +2008,65 @@ bool MonoApi::isDrawableInSelectedNativeLayer(
                isResult) &&
            isResult;
 }
+
+ExistingLinesRef MonoApi::filterNativeFillLines(
+    DrawModuleRef module,
+    ExistingLinesRef original) {
+    MonoObject* drawModule = toMonoObject(module);
+    MonoObject* source = toMonoObject(original);
+    if (!drawModule || !source ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersFilterFillLines) {
+        return original;
+    }
+    void* arguments[] = {
+        drawModule,
+        source};
+    MonoObject* result = _impl->invoke(
+        _impl->managedLayersFilterFillLines,
+        nullptr,
+        arguments);
+    return result ? ExistingLinesRef(result) : original;
+}
+
+bool MonoApi::tryCreateOptimizedFill(
+    DrawModuleRef module,
+    Vector2 point) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersCreateOptimizedFill) {
+        return false;
+    }
+    std::uint8_t fillOptimizationEnabled = FillManagement::isOptimizationEnabled() ? 1 : 0;
+    int gapTolerance = FillManagement::gapTolerance();
+    void* arguments[] = {drawModule, &point, &fillOptimizationEnabled, &gapTolerance};
+    bool isResult = false;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedLayersCreateOptimizedFill,
+                   nullptr,
+                   arguments),
+               isResult) &&
+           isResult;
+}
+
+bool MonoApi::tryCreateCentralFill(DrawModuleRef module) {
+    if (!_impl->isNativeLayerBridgeReady || !module) return false;
+    std::uint8_t enabled = FillManagement::isOptimizationEnabled() ? 1 : 0;
+    int gapTolerance = FillManagement::gapTolerance();
+    std::uint8_t clickTarget = FillManagement::isClickTargetEnabled() ? 1 : 0;
+    void* arguments[] = {toMonoObject(module), &enabled, &gapTolerance, &clickTarget};
+    bool result = false;
+    return _impl->unbox(_impl->invoke(_impl->managedLayersCentralFill, nullptr, arguments), result) && result;
+}
+
+bool MonoApi::shouldSuppressFillRecolor(SelectiveFillableRef selector) {
+    if (!_impl->isNativeLayerBridgeReady || !selector) return false;
+    std::uint8_t enabled = FillManagement::isOptimizationEnabled() ? 1 : 0;
+    std::uint8_t clickTarget = FillManagement::isClickTargetEnabled() ? 1 : 0;
+    void* arguments[] = {toMonoObject(selector), &enabled, &clickTarget};
+    bool result = false;
+    return _impl->unbox(_impl->invoke(_impl->managedLayersSuppressFillRecolor, nullptr, arguments), result) && result;
+}
 }
