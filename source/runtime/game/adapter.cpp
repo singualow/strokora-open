@@ -2332,4 +2332,82 @@ bool MonoApi::tryPickDrawableColor(
     packedRgb = static_cast<std::uint32_t>(result) & 0x00ffffffu;
     return true;
 }
+
+std::optional<bool> MonoApi::tryActivateOptimizedDropper(
+    DrawModuleRef module,
+    int tool,
+    bool force,
+    bool allowColorReset,
+    bool allowComic) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isDropperBridgeReady ||
+        !_impl->managedDropperTryActivateOptimized) {
+        return std::nullopt;
+    }
+
+    int forceValue = force ? 1 : 0;
+    int allowColorResetValue = allowColorReset ? 1 : 0;
+    std::uint8_t comic = allowComic;
+    void* arguments[] = {
+        drawModule,
+        &tool,
+        &forceValue,
+        &allowColorResetValue,
+        &comic};
+    int result = -1;
+    if (!_impl->unbox(_impl->invoke(_impl->managedDropperTryActivateOptimized, nullptr, arguments), result) || result < 0)
+        return std::nullopt;
+    return result != 0;
+}
+
+bool MonoApi::tryApplyNativePick(
+    DrawModuleRef module,
+    ColorPickFallback emptyFallback,
+    bool allowDrawablePick,
+    bool allowEmptyFallback) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isDropperBridgeReady ||
+        !_impl->managedDropperTryApplyNativePick) {
+        return false;
+    }
+
+    int emptyFallbackValue = static_cast<int>(emptyFallback);
+    int allowDrawablePickValue = allowDrawablePick ? 1 : 0;
+    int allowEmptyFallbackValue = allowEmptyFallback ? 1 : 0;
+    void* arguments[] = {
+        drawModule,
+        &emptyFallbackValue,
+        &allowDrawablePickValue,
+        &allowEmptyFallbackValue};
+    int result = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedDropperTryApplyNativePick,
+                   nullptr,
+                   arguments),
+               result) &&
+           result != 0;
+}
+
+bool MonoApi::isPointerOverDrawableSurface(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isDropperBridgeReady ||
+        !_impl->managedDropperIsPointerOverDrawableSurface) {
+        return false;
+    }
+
+    void* arguments[] = {drawModule};
+    int result = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedDropperIsPointerOverDrawableSurface,
+                   nullptr,
+                   arguments),
+               result) &&
+           result != 0;
+}
 }
