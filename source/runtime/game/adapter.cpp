@@ -1889,4 +1889,123 @@ bool MonoApi::readNativeLayerDocument(DrawModuleRef module, Capabilities::LayerD
     }
     return Capabilities::decodeLayerDocumentSnapshot(copied, snapshot);
 }
+
+Capabilities::LayerEditResult MonoApi::applyNativeLayerCommand(
+    DrawModuleRef module, const Capabilities::LayerCommand& command) {
+    using Capabilities::LayerEditResult;
+    if (command.type != Capabilities::LayerCommandType::Select) finishEnhancedStroke();
+    if (!module || !_impl->isNativeLayerBridgeReady || !_impl->managedLayersApplyCommand ||
+        command.generation > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
+        command.revision > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) return LayerEditResult::Unavailable;
+    auto generation = static_cast<std::int64_t>(command.generation);
+    auto revision = static_cast<std::int64_t>(command.revision);
+    int kind = static_cast<int>(command.type), layerId = command.layerId;
+    void* arguments[] = {toMonoObject(module), &generation, &revision, &kind, &layerId};
+    int result = static_cast<int>(LayerEditResult::Unavailable);
+    if (!_impl->unbox(_impl->invoke(_impl->managedLayersApplyCommand, nullptr, arguments), result) ||
+        result < 0 || result > static_cast<int>(LayerEditResult::Failed)) return LayerEditResult::Unavailable;
+    return static_cast<LayerEditResult>(result);
+}
+
+void MonoApi::stopNativeLayerEditing(DrawModuleRef module) {
+    if (!module || !_impl->isNativeLayerBridgeReady || !_impl->managedLayersStopEditing) return;
+    void* arguments[] = {toMonoObject(module)};
+    _impl->invoke(_impl->managedLayersStopEditing, nullptr, arguments);
+}
+
+void MonoApi::trackNativeLayerDrawable(
+    DrawModuleRef module,
+    DrawableRef drawable) {
+    MonoObject* drawModule = toMonoObject(module);
+    MonoObject* value = toMonoObject(drawable);
+    if (!drawModule || !value ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersTrackDrawable) {
+        return;
+    }
+    void* arguments[] = {
+        drawModule, value};
+    _impl->invoke(_impl->managedLayersTrackDrawable, nullptr, arguments);
+}
+
+void MonoApi::trackNativeLayerActiveDrawables(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersTrackActiveDrawables ||
+        !_impl->lineInProgressField ||
+        !_impl->shapeInProgressField) {
+        return;
+    }
+
+    MonoObject* lineInProgress = nullptr;
+    MonoObject* shapeInProgress = nullptr;
+    if (!_impl->readField(
+            drawModule,
+            _impl->lineInProgressField,
+            lineInProgress) ||
+        !_impl->readField(
+            drawModule,
+            _impl->shapeInProgressField,
+            shapeInProgress)) {
+        return;
+    }
+    void* arguments[] = {
+        drawModule,
+        lineInProgress,
+        shapeInProgress};
+    _impl->invoke(_impl->managedLayersTrackActiveDrawables, nullptr, arguments);
+}
+
+void MonoApi::completeNativeLayerHistoryMutation(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersCompleteHistoryMutation) {
+        return;
+    }
+    void* arguments[] = {drawModule};
+    _impl->invoke(_impl->managedLayersCompleteHistoryMutation, nullptr, arguments);
+}
+
+DrawableListRef MonoApi::filterNativeLayerDrawables(
+    DrawModuleRef module,
+    DrawableListRef original) {
+    MonoObject* drawModule = toMonoObject(module);
+    MonoObject* source = toMonoObject(original);
+    if (!drawModule || !source ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersFilterDrawables) {
+        return original;
+    }
+    void* arguments[] = {drawModule, source};
+    MonoObject* result = _impl->invoke(
+        _impl->managedLayersFilterDrawables,
+        nullptr,
+        arguments);
+    return result ? DrawableListRef(result) : original;
+}
+
+bool MonoApi::isDrawableInSelectedNativeLayer(
+    DrawModuleRef module,
+    DrawableRef drawable) {
+    MonoObject* drawModule = toMonoObject(module);
+    MonoObject* value = toMonoObject(drawable);
+    if (!drawModule || !value ||
+        !_impl->isNativeLayerBridgeReady ||
+        !_impl->managedLayersIsSelectedDrawable) {
+        return false;
+    }
+    void* arguments[] = {drawModule, value};
+    bool isResult = false;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedLayersIsSelectedDrawable,
+                   nullptr,
+                   arguments),
+               isResult) &&
+           isResult;
+}
 }
