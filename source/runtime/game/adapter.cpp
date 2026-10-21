@@ -2181,4 +2181,155 @@ void MonoApi::saveNativeLayerPanelGeometry(std::uint16_t normalizedX,
             normalizedHeight);
     }
 }
+
+bool MonoApi::isGameTextInputFocused() {
+    if (!isReady() ||
+        !_impl->gameTextInputFocusedGetter) {
+        return true;
+    }
+
+    std::uint8_t focused = 0;
+    if (!_impl->unbox(
+            _impl->invoke(
+                _impl->gameTextInputFocusedGetter,
+                nullptr),
+            focused)) {
+        return true;
+    }
+    return focused != 0;
+}
+
+bool MonoApi::isQuickPaletteBridgeReady() const noexcept {
+    return _impl->isQuickPaletteBridgeReady;
+}
+
+bool MonoApi::isDropperBridgeReady() const noexcept {
+    return _impl->isDropperBridgeReady;
+}
+
+void MonoApi::tickQuickPalette(
+    DrawModuleRef module,
+    bool shouldToggle) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!_impl->isQuickPaletteBridgeReady ||
+        !_impl->managedQuickPaletteTick) {
+        return;
+    }
+
+    int toggleValue = shouldToggle ? 1 : 0;
+    void* arguments[] = {drawModule, &toggleValue};
+    _impl->invoke(_impl->managedQuickPaletteTick, nullptr, arguments);
+}
+
+void MonoApi::resetQuickPalette() {
+    if (_impl->isQuickPaletteBridgeReady &&
+        _impl->managedQuickPaletteReset) {
+        _impl->invoke(
+            _impl->managedQuickPaletteReset,
+            nullptr);
+    }
+}
+
+bool MonoApi::isPaletteFillDragReady() const noexcept {
+    return _impl->isPaletteFillDragBridgeReady;
+}
+
+bool MonoApi::setPaletteFillDragEnabled(bool isEnabled) {
+    if (!_impl->isPaletteFillDragBridgeReady ||
+        !_impl->managedPaletteFillDragSetEnabled) {
+        return false;
+    }
+
+    int enabledValue = isEnabled ? 1 : 0;
+    void* arguments[] = {&enabledValue};
+    int result = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedPaletteFillDragSetEnabled,
+                   nullptr,
+                   arguments),
+               result) &&
+           result != 0;
+}
+
+bool MonoApi::shouldSuppressPalettePrimaryDown() {
+    if (!_impl->isPaletteFillDragBridgeReady ||
+        !_impl->managedPaletteFillDragShouldSuppress) {
+        return false;
+    }
+
+    int result = 0;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedPaletteFillDragShouldSuppress,
+                   nullptr),
+               result) &&
+           result != 0;
+}
+
+bool MonoApi::tickPaletteFillDrag(
+    DrawModuleRef module,
+    bool isInputAllowed,
+    Capabilities::PaletteFillDragSnapshot& snapshot) {
+    snapshot = {};
+    MonoObject* drawModule = toMonoObject(module);
+    if (!_impl->isPaletteFillDragBridgeReady ||
+        !_impl->managedPaletteFillDragTick) {
+        return false;
+    }
+
+    int inputAllowedValue = isInputAllowed ? 1 : 0;
+    void* arguments[] = {drawModule, &inputAllowedValue};
+    std::int64_t packed = 0;
+    if (!_impl->unbox(
+            _impl->invoke(
+                _impl->managedPaletteFillDragTick,
+                nullptr,
+                arguments),
+            packed)) {
+        return false;
+    }
+
+    const std::uint64_t bits =
+        static_cast<std::uint64_t>(packed);
+    snapshot.isActive = (bits & UINT64_C(1)) != 0;
+    if (!snapshot.isActive)
+        return true;
+
+    snapshot.packedRgb = static_cast<std::uint32_t>(
+        (bits >> 1) & UINT64_C(0x00ffffff));
+    snapshot.normalizedX = static_cast<std::uint16_t>(
+        (bits >> 25) & UINT64_C(0xffff));
+    snapshot.normalizedY = static_cast<std::uint16_t>(
+        (bits >> 41) & UINT64_C(0xffff));
+    return true;
+}
+
+bool MonoApi::tryPickDrawableColor(
+    DrawModuleRef module,
+    ColorPickFallback emptyFallback,
+    std::uint32_t& packedRgb) {
+    packedRgb = 0;
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule ||
+        !_impl->isDropperBridgeReady ||
+        !_impl->managedDropperTryPickDrawableColor) {
+        return false;
+    }
+
+    int emptyFallbackValue = static_cast<int>(emptyFallback);
+    void* arguments[] = {drawModule, &emptyFallbackValue};
+    int result = -1;
+    if (!_impl->unbox(
+            _impl->invoke(
+                _impl->managedDropperTryPickDrawableColor,
+                nullptr,
+                arguments),
+            result) ||
+        result < 0) {
+        return false;
+    }
+    packedRgb = static_cast<std::uint32_t>(result) & 0x00ffffffu;
+    return true;
+}
 }
