@@ -2657,4 +2657,129 @@ bool MonoApi::commitCapturedUndo(
     bool committed = false;
     return _impl->unbox(_impl->invoke(_impl->managedCommitCapturedUndo, nullptr, arguments), committed) && committed;
 }
+
+void MonoApi::setPolygonMinimumDistance(
+    ShapeCreatorRef creator, float distance) {
+    MonoObject* object = toMonoObject(creator);
+    if (!object || !monoObjectGetClass)
+        return;
+    MonoClassField* field = _impl->nativeField(Bindings::NativeField::PolygonDistance);
+    _impl->writeField(object, field, distance);
 }
+
+bool MonoApi::readScissorTarget(
+    SelectiveLineEraseRef eraser,
+    DrawModuleRef& module,
+    DrawableRef& drawable) {
+    MonoObject* object = toMonoObject(eraser);
+    if (!object || !monoObjectGetClass)
+        return false;
+    bool isHovered = false;
+    if (!_impl->readField(
+            object,
+            _impl->nativeField(Bindings::NativeField::ScissorHovered),
+            isHovered) ||
+        !isHovered) {
+        return false;
+    }
+
+    MonoObject* drawModule = nullptr;
+    MonoObject* drawElement = nullptr;
+    if (!_impl->readField(
+            object,
+            _impl->nativeField(Bindings::NativeField::ScissorModule),
+            drawModule) ||
+        !_impl->readField(
+            object,
+            _impl->nativeField(Bindings::NativeField::ScissorDrawable),
+            drawElement) ||
+        !drawModule ||
+        !drawElement) {
+        return false;
+    }
+    module = DrawModuleRef(drawModule);
+    drawable = DrawableRef(drawElement);
+    return true;
+}
+
+void MonoApi::deleteDrawable(
+    DrawModuleRef module,
+    DrawableRef drawable) {
+    MonoObject* drawModule = toMonoObject(module);
+    MonoObject* drawElement = toMonoObject(drawable);
+    if (!drawModule || !drawElement ||
+        !monoObjectGetClass) {
+        return;
+    }
+    MonoMethod* deletedPrecise = _impl->nativeMethod(Bindings::NativeMethod::DeletePrecise);
+    void* arguments[] = {drawElement};
+    _impl->invoke(deletedPrecise, drawModule, arguments);
+}
+
+void MonoApi::tryHostSkipChainPresentation() {
+    if (!_impl->gameImage)
+        return;
+    auto* active = MonoAccess::stateProperty(_impl->bindings, nullptr, Bindings::StateGetter::ActiveRoundManager);
+    if (!active) return;
+    if (active == MonoAccess::stateField(_impl->bindings, nullptr, Bindings::StateField::ComicInstance)) {
+        if (_impl->managedComicPresentationSkip)
+            _impl->invoke(_impl->managedComicPresentationSkip, nullptr);
+        return;
+    }
+    MonoObject* manager = MonoAccess::stateField(_impl->bindings, nullptr, Bindings::StateField::ChainInstance);
+    if (manager != active || !monoObjectGetClass)
+        return;
+    bool isHost = false;
+    if (!_impl->unbox(
+            _impl->invoke(
+                _impl->nativeMethod(Bindings::NativeMethod::IsHost),
+                manager),
+            isHost) ||
+        !isHost) {
+        return;
+    }
+    MonoMethod* nextChain = _impl->nativeMethod(Bindings::NativeMethod::NextChain);
+    const std::uint8_t markCurrentDone = 1;
+    void* arguments[] = {
+        const_cast<std::uint8_t*>(&markCurrentDone)};
+    if (nextChain) {
+        _impl->invoke(nextChain, manager, arguments);
+        _impl->log(
+            "Game runtime chain presentation: host skipped");
+    }
+}
+
+void MonoApi::setRgbColor(
+    DrawModuleRef module,
+    std::uint32_t packedRgb) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule || !_impl->setRgbColorMethod)
+        return;
+    Color color{
+        static_cast<float>((packedRgb >> 16) & 0xffu) /
+            255.0f,
+        static_cast<float>((packedRgb >> 8) & 0xffu) /
+            255.0f,
+        static_cast<float>(packedRgb & 0xffu) /
+            255.0f,
+        1.0f};
+    std::int32_t updatePicker = 1;
+    std::int32_t forceChange = 1;
+    std::int32_t isTemporary = 0;
+    std::int32_t withSound = 0;
+    std::int32_t ignoreTip = 1;
+    void* arguments[] = {
+        &color,
+        &updatePicker,
+        &forceChange,
+        &isTemporary,
+        &withSound,
+        &ignoreTip};
+    _impl->invoke(
+        _impl->setRgbColorMethod,
+        drawModule,
+        arguments);
+}
+
+}
+
