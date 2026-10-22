@@ -1,0 +1,494 @@
+#include "runtime/game/hooks.h"
+#include "runtime/runtime.h"
+#include "modules/sketchbook_layers/contract.h"
+#include "modules/ending_guard/contract.h"
+#include "host/platform.h"
+#include <type_traits>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace Strokora::Game::Internal {
+
+using namespace Events;
+namespace {
+
+std::atomic<HookRegistry*> activeRegistry{nullptr};
+thread_local HookRegistry* shutdownUndoRegistry = nullptr;
+
+class ShutdownUndoScope final {
+public:
+    explicit ShutdownUndoScope(HookRegistry& registry) noexcept
+        : _previous(std::exchange(shutdownUndoRegistry, &registry)) {}
+    ~ShutdownUndoScope() { shutdownUndoRegistry = _previous; }
+    ShutdownUndoScope(const ShutdownUndoScope&) = delete;
+    ShutdownUndoScope& operator=(const ShutdownUndoScope&) = delete;
+
+private:
+    HookRegistry* _previous;
+};
+
+template <typename TContext, typename TOriginalCall>
+void dispatchHook(
+    HookBus& bus,
+    TContext& context,
+    TOriginalCall&& callOriginal) {
+    const auto invokeOriginal = [&] {
+        if constexpr (std::is_void_v<std::invoke_result_t<TOriginalCall&>>) {
+            callOriginal();
+            context.recordOriginalCalled();
+        } else {
+            context.recordOriginalResult(callOriginal());
+        }
+    };
+    {
+        bus.dispatchBefore(context);
+        if (context.shouldCallOriginal()) {
+            invokeOriginal();
+        }
+        bus.dispatchAfter(context);
+    }
+}
+
+void dispatchDrawingUpdate(HookBus& bus, DrawUpdateContext& context, void (*original)(void*)) {
+    __try {
+        bus.dispatchBefore(context);
+        if (context.shouldCallOriginal() && original) {
+            original(context.drawModule.get());
+            context.recordOriginalCalled();
+        }
+        bus.dispatchAfter(context);
+    } __finally {
+        context.finish(!AbnormalTermination());
+    }
+}
+
+}
+
+class HookRegistry::DispatchScope {
+public:
+    explicit DispatchScope(HookRegistry* registry, bool isUndoAdd = false) noexcept
+        : _registry(registry) {
+        const bool isShutdownUndo =
+            isUndoAdd && registry == shutdownUndoRegistry;
+        if (!_registry ||
+            (_registry->_isShuttingDown.load(
+                std::memory_order_acquire) && !isShutdownUndo)) {
+            return;
+        }
+
+        _registry->_activeDispatches.fetch_add(
+            1, std::memory_order_acq_rel);
+        if (_registry->_isShuttingDown.load(
+                std::memory_order_acquire) && !isShutdownUndo) {
+            HookRegistry::notifyDispatchEnded(*_registry);
+            return;
+        }
+        _isDispatch = true;
+    }
+
+    ~DispatchScope() {
+        if (_isDispatch && _registry)
+            HookRegistry::notifyDispatchEnded(*_registry);
+    }
+
+    explicit operator bool() const noexcept {
+        return _isDispatch;
+    }
+
+private:
+    HookRegistry* _registry = nullptr;
+    bool _isDispatch = false;
+};
+
+HookRegistry::HookRegistry(HookBus& bus) : _bus(bus) {}
+
+bool HookRegistry::install(
+    const HookTargetResolver& resolver,
+    HookRegistryCallbacks callbacks, HookMask requested) {
+    _callbacks = std::move(callbacks);
+    if ((requested & ~ConAllHookTargets) != 0) {
+        std::lock_guard<std::mutex> lock(_statusMutex);
+        _status.isDisabled = true;
+        _status.failure.location = HookFailureLocation::Bindings;
+        _status.failure.reason = HookFailureReason::InvalidBinding;
+        return false;
+    }
+    requested |= hookBit(HookPoint::AppQuit);
+    if (!resolver) {
+        std::lock_guard<std::mutex> lock(_statusMutex);
+        _status.isDisabled = true;
+        _status.failure.location = HookFailureLocation::Registry;
+        _status.failure.reason = HookFailureReason::ResolverMissing;
+        return false;
+    }
+
+    HookRegistry* expected = nullptr;
+    if (!activeRegistry.compare_exchange_strong(
+            expected, this, std::memory_order_acq_rel) &&
+        expected != this) {
+        report("Game runtime hook registry already has an owner");
+        std::lock_guard<std::mutex> lock(_statusMutex);
+        _status.isDisabled = true;
+        _status.failure.location = HookFailureLocation::Registry;
+        _status.failure.reason = HookFailureReason::RegistryOwned;
+        return false;
+    }
+
+    constexpr std::size_t ConBusinessHookCount =
+        static_cast<std::size_t>(HookPoint::AppQuit);
+    _isShuttingDown.store(false, std::memory_order_release);
+    _isBusinessDisabled.store(false, std::memory_order_release);
+    _isQuitEntered.store(false, std::memory_order_release);
+    _activeDispatches.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(_statusMutex);
+        _status = {};
+        _status.expectedBusinessHooks = 0;
+        for (std::size_t i = 0; i < ConBusinessHookCount; ++i)
+            if ((requested & hookBit(static_cast<HookPoint>(i))) != 0) ++_status.expectedBusinessHooks;
+    }
+
+    struct BusinessHookSpec {
+        HookPoint point;
+        void* detour;
+        void** original;
+        void* target = nullptr;
+    };
+    std::array<BusinessHookSpec, ConBusinessHookCount> hooks{{
+        {HookPoint::MinPlayers,
+         reinterpret_cast<void*>(&detourMinPlayers),
+         reinterpret_cast<void**>(&_originalMinPlayers)},
+        {HookPoint::PersistentIntSet,
+         reinterpret_cast<void*>(&detourPersistentIntSet),
+         reinterpret_cast<void**>(&_originalPersistentIntSet)},
+        {HookPoint::GameShortcutInput,
+         reinterpret_cast<void*>(&detourGameShortcutInput),
+         reinterpret_cast<void**>(&_originalGameShortcutInput)},
+        {HookPoint::TryAddPoint,
+         reinterpret_cast<void*>(&detourTryAddPoint),
+         reinterpret_cast<void**>(&_originalAddPoint)},
+        {HookPoint::CreateNewLine,
+         reinterpret_cast<void*>(&detourCreateNewLine),
+         reinterpret_cast<void**>(&_originalCreateNewLine)},
+        {HookPoint::CreateNewFill,
+         reinterpret_cast<void*>(&detourCreateNewFill),
+         reinterpret_cast<void**>(&_originalCreateNewFill)},
+        {HookPoint::FinishLine,
+         reinterpret_cast<void*>(&detourFinishLine),
+         reinterpret_cast<void**>(&_originalFinishLine)},
+        {HookPoint::FinishDrawable,
+         reinterpret_cast<void*>(&detourFinishDrawable),
+         reinterpret_cast<void**>(&_originalFinishDrawable)},
+        {HookPoint::ExecuteClear,
+         reinterpret_cast<void*>(&detourExecuteClear),
+         reinterpret_cast<void**>(&_originalExecuteClear)},
+        {HookPoint::UndoAdd,
+         reinterpret_cast<void*>(&detourUndoAdd),
+         reinterpret_cast<void**>(&_originalUndoAdd)},
+        {HookPoint::DrawUndo,
+         reinterpret_cast<void*>(&detourDrawUndo),
+         reinterpret_cast<void**>(&_originalDrawUndo)},
+        {HookPoint::DrawRedo,
+         reinterpret_cast<void*>(&detourDrawRedo),
+         reinterpret_cast<void**>(&_originalDrawRedo)},
+        {HookPoint::ScrollBrushUpdate,
+         reinterpret_cast<void*>(&detourScrollBrushUpdate),
+         reinterpret_cast<void**>(&_originalScrollBrushUpdate)},
+        {HookPoint::PaletteUpdate,
+         reinterpret_cast<void*>(&detourPaletteUpdate),
+         reinterpret_cast<void**>(&_originalPaletteUpdate)},
+        {HookPoint::ActivateTool,
+         reinterpret_cast<void*>(&detourActivateTool),
+         reinterpret_cast<void**>(&_originalActivateTool)},
+        {HookPoint::ShapeUpdate,
+         reinterpret_cast<void*>(&detourShapeUpdate),
+         reinterpret_cast<void**>(&_originalShapeUpdate)},
+        {HookPoint::LineIntersectsItself,
+         reinterpret_cast<void*>(&detourLineIntersectsItself),
+         reinterpret_cast<void**>(&_originalIntersects)},
+        {HookPoint::ScissorPointerEnter,
+         reinterpret_cast<void*>(&detourScissorPointerEnter),
+         reinterpret_cast<void**>(&_originalScissorPointerEnter)},
+        {HookPoint::LoadBlockedLines,
+         reinterpret_cast<void*>(&detourLoadBlockedLines),
+         reinterpret_cast<void**>(&_originalLoadBlockedLines)},
+        {HookPoint::GetPrimaryDown,
+         reinterpret_cast<void*>(&detourGetPrimaryDown),
+         reinterpret_cast<void**>(&_originalGetPrimaryDown)},
+        {HookPoint::GetAnyPressure,
+         reinterpret_cast<void*>(&detourGetAnyPressure),
+         reinterpret_cast<void**>(&_originalGetAnyPressure)},
+        {HookPoint::ChainCanDraw,
+         reinterpret_cast<void*>(&detourChainCanDraw),
+         reinterpret_cast<void**>(&_originalChainCanDraw)},
+        {HookPoint::DrawCanDraw,
+         reinterpret_cast<void*>(&detourDrawCanDraw),
+         reinterpret_cast<void**>(&_originalDrawCanDraw)},
+        {HookPoint::LayerPreventDraw,
+         reinterpret_cast<void*>(&detourLayerPreventDraw),
+         reinterpret_cast<void**>(&_originalLayerPreventDraw)},
+        {HookPoint::GetOwnedDrawables,
+         reinterpret_cast<void*>(&detourGetOwnedDrawables),
+         reinterpret_cast<void**>(&_originalGetOwnedDrawables)},
+        {HookPoint::GetLayerOwnedDrawables,
+         reinterpret_cast<void*>(&detourGetLayerOwnedDrawables),
+         reinterpret_cast<void**>(
+             &_originalGetLayerOwnedDrawables)},
+
+
+
+        {HookPoint::DrawWorldCoords,
+         reinterpret_cast<void*>(&detourDrawWorldCoords),
+         reinterpret_cast<void**>(&_originalDrawWorldCoords)},
+        {HookPoint::LobbyPlayerNameSet,
+         reinterpret_cast<void*>(&detourLobbyPlayerNameSet),
+         reinterpret_cast<void**>(
+             &_originalLobbyPlayerNameSet)},
+        {HookPoint::PlayerListNameSet,
+         reinterpret_cast<void*>(&detourPlayerListNameSet),
+         reinterpret_cast<void**>(
+             &_originalPlayerListNameSet)},
+        {HookPoint::PlayerAvatarHeadInit,
+         reinterpret_cast<void*>(&detourPlayerAvatarHeadInit),
+         reinterpret_cast<void**>(
+             &_originalPlayerAvatarHeadInit)},
+        {HookPoint::LobbyChatAddText,
+         reinterpret_cast<void*>(&detourLobbyChatAddText),
+         reinterpret_cast<void**>(
+             &_originalLobbyChatAddText)},
+        {HookPoint::DrawUpdate,
+         reinterpret_cast<void*>(&detourDrawUpdate),
+         reinterpret_cast<void**>(&_originalDrawUpdate)},
+        {HookPoint::FillSelectedColor,
+         reinterpret_cast<void*>(&detourFillSelectedColor),
+         reinterpret_cast<void**>(&_originalFillSelectedColor)},
+        {HookPoint::SendDrawingMessage,
+         reinterpret_cast<void*>(&detourSendDrawingMessage),
+         reinterpret_cast<void**>(&_originalSendDrawingMessage)},
+
+        {HookPoint::GamePaused, reinterpret_cast<void*>(&detourGamePaused), reinterpret_cast<void**>(&_originalGamePaused)},
+        {HookPoint::DrawSurfaceHit, reinterpret_cast<void*>(&detourDrawSurfaceHit), reinterpret_cast<void**>(&_originalDrawSurfaceHit)},
+        {HookPoint::SaveSketchbook,
+         reinterpret_cast<void*>(&detourSaveSketchbook),
+         reinterpret_cast<void**>(&_originalSaveSketchbook)},
+        {HookPoint::EndingAccolades,
+         reinterpret_cast<void*>(&detourEndingAccolades),
+         reinterpret_cast<void**>(&_originalEndingAccolades)},
+        {HookPoint::SyncCanDraw,
+         reinterpret_cast<void*>(&detourSyncCanDraw),
+         reinterpret_cast<void**>(&_originalSyncCanDraw)},
+        {HookPoint::ReceiveSyncLine,
+         reinterpret_cast<void*>(&detourReceiveSyncLine),
+         reinterpret_cast<void**>(&_originalReceiveSyncLine)},
+        {HookPoint::EraseDrawable,
+         reinterpret_cast<void*>(&detourEraseDrawable),
+         reinterpret_cast<void**>(&_originalEraseDrawable)},
+        {HookPoint::MultiEraserUpdate, reinterpret_cast<void*>(&detourMultiEraserUpdate),
+         reinterpret_cast<void**>(&_originalMultiEraserUpdate)},
+        {HookPoint::MultiEraserActivate, reinterpret_cast<void*>(&detourMultiEraserActivate),
+         reinterpret_cast<void**>(&_originalMultiEraserActivate)},
+        {HookPoint::ComicActivateTool, reinterpret_cast<void*>(&detourComicActivateTool),
+         reinterpret_cast<void**>(&_originalComicActivateTool)},
+        {HookPoint::FinishShape, reinterpret_cast<void*>(&detourFinishShape),
+         reinterpret_cast<void**>(&_originalFinishShape)},
+    }};
+
+    bool isAllTargetsReady = true;
+    HookFailure missing;
+    missing.location = HookFailureLocation::GameHook;
+    missing.reason = HookFailureReason::TargetMissing;
+    static_assert(static_cast<unsigned>(HookPoint::AppQuit) < 64,
+        "Missing-target mask must cover every game entry");
+    const auto reject = [&](HookPoint point, HookFailureReason reason) {
+        if (!(missing.missingTargetMask | missing.signatureMismatchMask)) missing.point = point;
+        const auto bit = std::uint64_t{1} << static_cast<unsigned>(point);
+        if (reason == HookFailureReason::SignatureMismatch) {
+            missing.signatureMismatchMask |= bit;
+            missing.reason = reason;
+        } else {
+            missing.missingTargetMask |= bit;
+        }
+    };
+    for (BusinessHookSpec& hook : hooks) {
+        *hook.original = nullptr;
+        if ((requested & hookBit(hook.point)) == 0) continue;
+        const auto resolved = resolver(hook.point);
+        hook.target = resolved.address;
+        if (hook.target)
+            continue;
+
+        const char* label = hookPointName(hook.point);
+        reject(hook.point, resolved.failure);
+        report(
+            std::string("Game runtime hook target unavailable: ") +
+            (label ? label : "unknown"));
+        isAllTargetsReady = false;
+    }
+
+    _originalAppQuit = nullptr;
+    const auto shutdown = resolver(HookPoint::AppQuit);
+    void* shutdownTarget = shutdown.address;
+    if (!shutdownTarget) {
+        report("Game runtime shutdown hook target unavailable: AppQuit");
+        reject(HookPoint::AppQuit, shutdown.failure);
+    }
+
+    if (!isAllTargetsReady || !shutdownTarget) {
+        {
+            std::lock_guard<std::mutex> lock(_statusMutex);
+            _status.isDisabled = true;
+            _status.failure = missing;
+        }
+        const auto current = status();
+        std::ostringstream summary;
+        summary << "Game runtime hook summary: "
+                << current.installedBusinessHooks << '/'
+                << current.expectedBusinessHooks
+                << ", shutdown=unavailable";
+        report(summary.str());
+        return false;
+    }
+
+    namespace DetourBackend = Strokora::Platform::Windows::Detours;
+    std::vector<DetourBackend::Binding> bindings;
+    std::vector<HookPoint> bindingPoints;
+    bindings.reserve(ConBusinessHookCount + 1);
+    for (BusinessHookSpec& hook : hooks) {
+        if ((requested & hookBit(hook.point)) == 0) continue;
+        bindings.push_back({
+            hook.original,
+            hook.target,
+            hook.detour,
+            hookPointName(hook.point)});
+        bindingPoints.push_back(hook.point);
+    }
+    bindings.push_back({
+        reinterpret_cast<void**>(&_originalAppQuit),
+        shutdownTarget,
+        reinterpret_cast<void*>(&detourAppQuit),
+        "AppQuit"});
+    bindingPoints.push_back(HookPoint::AppQuit);
+
+    const DetourBackend::AttachResult activationResult =
+        DetourBackend::attachBatch(bindings);
+    if (!activationResult.isSuccess) {
+        HookFailure failure = DetourBackend::summarizeFailure(
+            activationResult, HookFailureScope::Core);
+        std::size_t failed = activationResult.failedBinding;
+        const auto count = (std::min)(static_cast<std::size_t>(activationResult.failureCount),
+            activationResult.failureHistory.size());
+        if (failed >= bindings.size() && count)
+            failed = activationResult.failureHistory[count - 1].failedBinding;
+        if (failed < bindings.size()) {
+            failure.location = HookFailureLocation::GameHook;
+            failure.point = bindingPoints[failed];
+        }
+        std::lock_guard<std::mutex> lock(_statusMutex);
+        _status.failure = failure;
+    }
+    try {
+        const std::size_t failureCount = (std::min)(
+            static_cast<std::size_t>(activationResult.failureCount),
+            activationResult.failureHistory.size());
+        for (std::size_t failureIndex = 0;
+             failureIndex < failureCount;
+             ++failureIndex) {
+            const DetourBackend::AttemptFailure& attempt =
+                activationResult.failureHistory[failureIndex];
+            std::ostringstream diagnostic;
+            diagnostic << "Game runtime hook attempt failed: "
+                       << DetourBackend::describeAttemptFailure(attempt);
+            if (attempt.failedBinding < bindings.size()) {
+                diagnostic << ", binding="
+                           << (bindings[attempt.failedBinding].label
+                                   ? bindings[attempt.failedBinding].label
+                                   : "unknown");
+            }
+            report(diagnostic.str());
+        }
+
+        if (!activationResult.isSuccess) {
+            std::ostringstream failure;
+            failure << "Game runtime hook transaction failed: phase="
+                    << DetourBackend::phaseName(activationResult.phase)
+                    << ", error=" << activationResult.errorCode
+                    << " ("
+                    << DetourBackend::describeError(activationResult.errorCode)
+                    << "), attempt=" << activationResult.attempts
+                    << ", threads="
+                    << activationResult.threadsEnlisted << '/'
+                    << activationResult.threadsEnumerated
+                    << ", skipped=" << activationResult.threadsSkipped;
+            if (activationResult.failedBinding < bindings.size()) {
+                failure << ", binding="
+                        << (bindings[activationResult.failedBinding].label
+                                ? bindings[activationResult.failedBinding].label
+                                : "unknown");
+            }
+            report(failure.str());
+        }
+    } catch (...) {
+    }
+
+    if (!activationResult.isSuccess) {
+        for (BusinessHookSpec& hook : hooks)
+            *hook.original = nullptr;
+        _originalAppQuit = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(_statusMutex);
+            _status.isDisabled = true;
+        }
+        try { report("Game runtime hook batch was not committed"); } catch (...) {}
+        return false;
+    }
+
+    const int installedBusinessHooks =
+        static_cast<int>(bindings.size() - 1);
+    for (const BusinessHookSpec& hook : hooks) {
+        if ((requested & hookBit(hook.point)) == 0) continue;
+        std::ostringstream message;
+        message << "Game runtime hook active: "
+                << hookPointName(hook.point)
+                << " target=" << hook.target;
+        report(message.str());
+    }
+    report("Game runtime shutdown hook active: AppQuit");
+    {
+        std::ostringstream transaction;
+        transaction << "Game runtime hook transaction committed: attempt="
+                    << activationResult.attempts
+                    << ", threads="
+                    << activationResult.threadsEnlisted << '/'
+                    << activationResult.threadsEnumerated
+                    << ", skipped="
+                    << activationResult.threadsSkipped;
+        report(transaction.str());
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(_statusMutex);
+        _status.installedBusinessHooks = installedBusinessHooks;
+        _status.isHooksReady = true;
+        _status.isShutdownHookReady = true;
+        _status.isComplete =
+            installedBusinessHooks == _status.expectedBusinessHooks;
+    }
+
+    const auto current = status();
+    std::ostringstream summary;
+    summary << "Game runtime hook summary: "
+            << current.installedBusinessHooks << '/'
+            << current.expectedBusinessHooks
+            << ", shutdown=ready, complete="
+            << (current.isComplete ? "yes" : "no");
+    report(summary.str());
+    return true;
+}
+}
