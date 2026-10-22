@@ -2410,4 +2410,251 @@ bool MonoApi::isPointerOverDrawableSurface(
                result) &&
            result != 0;
 }
+
+bool MonoApi::isPenPressureEnabled() {
+    const auto parent = ModuleRuntime::moduleAdmin().status(Core::ModuleIds::ConPenPressure);
+    if (!parent || !parent->isEnabled())
+        return false;
+    const auto outline = ModuleRuntime::moduleAdmin().status(Core::ModuleIds::ConStrokeOutline);
+    if (!outline || !outline->isEnabled())
+        return false;
+    bool isEnabled = false;
+    return _impl->usePenPressureObject &&
+           _impl->persistentBoolGetter &&
+           _impl->unbox(
+               _impl->invoke(
+                   _impl->persistentBoolGetter,
+                   _impl->usePenPressureObject),
+               isEnabled) &&
+           isEnabled;
+}
+
+void MonoApi::togglePenPressure() {
+    if (!_impl->persistentBoolClass ||
+        !_impl->usePenPressureObject) {
+        return;
+    }
+    MonoMethod* getter = _impl->nativeMethod(Bindings::NativeMethod::GetBool);
+    MonoMethod* setter = _impl->nativeMethod(Bindings::NativeMethod::SetBool);
+    bool isCurrent = false;
+    if (!_impl->unbox(
+            _impl->invoke(
+                getter, _impl->usePenPressureObject),
+            isCurrent)) {
+        return;
+    }
+    const std::uint8_t next = isCurrent ? 0 : 1;
+    void* arguments[] = {
+        const_cast<std::uint8_t*>(&next)};
+    _impl->invoke(
+        setter, _impl->usePenPressureObject, arguments);
+    _impl->log(next
+        ? "Game runtime pressure input: enabled"
+        : "Game runtime pressure input: disabled");
+}
+
+float MonoApi::readRawPressure() {
+    return _impl->rawPressureReader
+        ? _impl->rawPressureReader()
+        : 0.0f;
+}
+
+void MonoApi::beginPressureStroke(
+    DrawModuleRef module,
+    Capabilities::Pressure::StrokeOptions options) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule || !_impl->managedBeginStroke)
+        return;
+    int brush = brushSize();
+    std::uint8_t optimizeStart = options.optimizeStart ? 1 : 0;
+    std::uint8_t optimizeEnd = options.optimizeEnd ? 1 : 0;
+    std::uint8_t fillEndGap = options.fillEndGap ? 1 : 0;
+    std::uint8_t ignoreSingleClick = options.ignoreSingleClick ? 1 : 0;
+    void* arguments[] = {
+        drawModule,
+        &brush,
+        &optimizeStart,
+        &optimizeEnd,
+        &fillEndGap,
+        &ignoreSingleClick};
+    _impl->invoke(_impl->managedBeginStroke, nullptr, arguments);
+}
+
+bool MonoApi::isPressureStrokeActive(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule || !_impl->managedIsActive)
+        return false;
+    void* arguments[] = {drawModule};
+    bool isActive = false;
+    return _impl->unbox(
+               _impl->invoke(
+                   _impl->managedIsActive,
+                   nullptr,
+                   arguments),
+               isActive) &&
+           isActive;
+}
+
+Capabilities::Pressure::FinishResult MonoApi::buildPressureStroke(
+    DrawModuleRef module,
+    bool addFinishingPoint) {
+    using FinishResult = Capabilities::Pressure::FinishResult;
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule || !_impl->managedBuildStroke)
+        return FinishResult::Native;
+    std::uint8_t addPoint = addFinishingPoint ? 1 : 0;
+    void* arguments[] = {drawModule, &addPoint};
+    std::int32_t result = 0;
+    if (!_impl->unbox(_impl->invoke(_impl->managedBuildStroke, nullptr, arguments), result))
+        return FinishResult::Native;
+    switch (result) {
+    case static_cast<int>(FinishResult::NativeWithoutPoint):
+        return FinishResult::NativeWithoutPoint;
+    case static_cast<int>(FinishResult::Completed):
+        return FinishResult::Completed;
+    default:
+        return FinishResult::Native;
+    }
+}
+
+void MonoApi::commitPressureUndo(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule || !_impl->managedCommitUndo)
+        return;
+    void* arguments[] = {drawModule};
+    _impl->invoke(
+        _impl->managedCommitUndo, nullptr, arguments);
+
+}
+
+void MonoApi::cancelPressureStroke() {
+    _impl->invoke(_impl->managedCancelStroke, nullptr);
+}
+
+void MonoApi::finishEnhancedStroke() {
+    if (_impl->gameThreadId.load(std::memory_order_acquire) == GetCurrentThreadId())
+        _impl->invoke(_impl->managedFinishEnhancedStroke, nullptr);
+}
+
+void MonoApi::tickSyncRecord() {
+    _impl->invoke(_impl->managedTickSyncRecord, nullptr);
+}
+
+bool MonoApi::recordSyncDrawingLine(DrawModuleRef module, PartyMessageRef message) {
+    if (!module || !message || !_impl->managedRecordSyncLine) return false;
+    void* arguments[] = {toMonoObject(module), toMonoObject(message)};
+    bool completed = false;
+    return _impl->unbox(_impl->invoke(_impl->managedRecordSyncLine, nullptr, arguments), completed) && completed;
+}
+
+void MonoApi::stopSyncRecords() {
+    if (_impl->gameThreadId.load(std::memory_order_acquire) == GetCurrentThreadId())
+        _impl->invoke(_impl->managedStopSyncRecords, nullptr);
+}
+
+bool MonoApi::captureUndo(UndoSystemRef history, UndoEventRef undo) {
+    MonoObject* value = toMonoObject(undo);
+    if (!value || !_impl->managedCaptureUndo)
+        return false;
+    void* arguments[] = {toMonoObject(history), value};
+    bool captured = false;
+    return _impl->unbox(_impl->invoke(
+        _impl->managedCaptureUndo, nullptr, arguments), captured) && captured;
+}
+
+float MonoApi::addPressureSample(
+    DrawModuleRef module,
+    Vector2 point,
+    float pressure) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule || !_impl->managedAddSample) {
+        return -1.0f;
+    }
+    int brush = brushSize();
+    void* arguments[] = {
+        drawModule, &point, &pressure, &brush};
+    float factor = -1.0f;
+    _impl->unbox(
+        _impl->invoke(
+            _impl->managedAddSample, nullptr, arguments),
+        factor);
+    return factor;
+}
+
+void MonoApi::setLastPointThickness(
+    DrawModuleRef module, float factor) {
+    MonoObject* drawModule = toMonoObject(module);
+    MonoObject* line = nullptr;
+    if (!drawModule ||
+        !_impl->readField(
+            drawModule,
+            _impl->lineInProgressField,
+            line) ||
+        !line ||
+        !monoObjectGetClass) {
+        return;
+    }
+    MonoObject* polyline = nullptr;
+    if (!_impl->readField(
+            line,
+            _impl->nativeField(Bindings::NativeField::Polyline),
+            polyline) ||
+        !polyline) {
+        return;
+    }
+
+    MonoMethod* countGetter = _impl->nativeMethod(Bindings::NativeMethod::PolylineCount);
+    MonoMethod* setThickness = _impl->nativeMethod(Bindings::NativeMethod::PolylineThickness);
+
+    int count = 0;
+    if (!_impl->unbox(
+            _impl->invoke(
+                countGetter,
+                polyline),
+            count) ||
+        count <= 0 ||
+        !setThickness) {
+        return;
+    }
+
+    int pointIndex = count - 1;
+    void* arguments[] = {&pointIndex, &factor};
+    _impl->invoke(
+        setThickness,
+        polyline,
+        arguments);
+}
+
+Capabilities::Scissors::EraseResult MonoApi::deletePressureGroup(
+    DrawModuleRef module,
+    DrawableRef drawable) {
+    MonoObject* drawModule = toMonoObject(module);
+    MonoObject* drawElement = toMonoObject(drawable);
+    using EraseResult = Capabilities::Scissors::EraseResult;
+    if (!drawModule || !drawElement)
+        return EraseResult::NotGrouped;
+    if (!_impl->managedDeletePressureGroup)
+        return EraseResult::Failed;
+    void* arguments[] = {drawModule, drawElement};
+    std::int32_t result = 0;
+    if (!_impl->unbox(_impl->invoke(_impl->managedDeletePressureGroup, nullptr, arguments), result))
+        return EraseResult::Failed;
+    switch (result) {
+    case static_cast<int>(EraseResult::NotGrouped): return EraseResult::NotGrouped;
+    case static_cast<int>(EraseResult::Completed): return EraseResult::Completed;
+    default: return EraseResult::Failed;
+    }
+}
+
+bool MonoApi::commitCapturedUndo(
+    DrawModuleRef module) {
+    MonoObject* drawModule = toMonoObject(module);
+    if (!drawModule || !_impl->managedCommitCapturedUndo)
+        return false;
+    void* arguments[] = {drawModule};
+    bool committed = false;
+    return _impl->unbox(_impl->invoke(_impl->managedCommitCapturedUndo, nullptr, arguments), committed) && committed;
+}
 }
