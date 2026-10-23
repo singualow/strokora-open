@@ -687,4 +687,102 @@ void HookRegistry::detourDrawUpdate(void* drawModule) {
     DrawUpdateContext context{DrawModuleRef(drawModule)};
     dispatchDrawingUpdate(registry->_bus, context, registry->_originalDrawUpdate);
 }
+
+void HookRegistry::detourFillSelectedColor(void* selector) {
+    HookRegistry* registry = isActive();
+    if (!registry) return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalFillSelectedColor) registry->_originalFillSelectedColor(selector);
+        return;
+    }
+    FillSelectedColorContext context{SelectiveFillableRef(selector)};
+    dispatchHook(registry->_bus, context, [&] {
+        if (registry->_originalFillSelectedColor) registry->_originalFillSelectedColor(selector);
+    });
+}
+
+void HookRegistry::detourCreateNewFill(
+    void* drawModule, Vector2 point) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalCreateNewFill) {
+            registry->_originalCreateNewFill(
+                drawModule, point);
+        }
+        return;
+    }
+
+    CreateNewFillContext context{
+        DrawModuleRef(drawModule), point};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalCreateNewFill) {
+                registry->_originalCreateNewFill(
+                    context.drawModule.get(),
+                    context.point);
+            }
+        });
+}
+
+void HookRegistry::detourFinishLine(
+    void* drawModule, bool isAddFinishingPoint) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalFinishLine) {
+            registry->_originalFinishLine(
+                drawModule, isAddFinishingPoint);
+        }
+        return;
+    }
+
+    FinishLineContext context{
+        DrawModuleRef(drawModule), isAddFinishingPoint};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalFinishLine) {
+                registry->_originalFinishLine(
+                    context.drawModule.get(),
+                    context.isAddFinishingPoint);
+            }
+        });
+}
+
+void HookRegistry::detourFinishDrawable(
+    void* drawModule, void* drawable) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalFinishDrawable) {
+            registry->_originalFinishDrawable(
+                drawModule, drawable);
+        }
+        return;
+    }
+
+    FinishDrawableContext context{
+        DrawModuleRef(drawModule), DrawableRef(drawable)};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalFinishDrawable) {
+                registry->_originalFinishDrawable(
+                    context.drawModule.get(),
+                    context.drawable.get());
+            }
+        });
+}
 }
