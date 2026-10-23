@@ -573,4 +573,118 @@ void HookRegistry::notifyDispatchEnded(
     if (previous == 1)
         registry._drainCv.notify_all();
 }
+
+int HookRegistry::detourMinPlayers(std::uint8_t mode) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return 1;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalMinPlayers
+            ? registry->_originalMinPlayers(mode)
+            : 1;
+    }
+
+    MinPlayersContext context{mode};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        const int value = registry->_originalMinPlayers
+            ? registry->_originalMinPlayers(context.mode)
+            : 1;
+        context.recordOriginalResult(value);
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(1);
+}
+
+void HookRegistry::detourPersistentIntSet(
+    void* object, int value) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalPersistentIntSet)
+            registry->_originalPersistentIntSet(object, value);
+        return;
+    }
+
+    PersistentIntSetContext context{
+        PersistentIntRef(object), value};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalPersistentIntSet) {
+                registry->_originalPersistentIntSet(
+                    context.object.get(), context.value);
+            }
+        });
+}
+
+void HookRegistry::detourTryAddPoint(
+    void* drawModule, Vector2 point, bool isDistanceCheck) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalAddPoint) {
+            registry->_originalAddPoint(
+                drawModule, point, isDistanceCheck);
+        }
+        return;
+    }
+
+    TryAddPointContext context{
+        DrawModuleRef(drawModule), point, isDistanceCheck};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalAddPoint) {
+                registry->_originalAddPoint(
+                    context.drawModule.get(),
+                    context.point,
+                    context.isUseDistanceCheck);
+            }
+        });
+}
+
+void HookRegistry::detourCreateNewLine(void* drawModule) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalCreateNewLine)
+            registry->_originalCreateNewLine(drawModule);
+        return;
+    }
+
+    CreateNewLineContext context{DrawModuleRef(drawModule)};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalCreateNewLine) {
+                registry->_originalCreateNewLine(
+                    context.drawModule.get());
+            }
+        });
+}
+
+void HookRegistry::detourDrawUpdate(void* drawModule) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalDrawUpdate)
+            registry->_originalDrawUpdate(drawModule);
+        return;
+    }
+    DrawUpdateContext context{DrawModuleRef(drawModule)};
+    dispatchDrawingUpdate(registry->_bus, context, registry->_originalDrawUpdate);
+}
 }
