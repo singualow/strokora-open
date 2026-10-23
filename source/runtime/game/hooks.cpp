@@ -491,4 +491,86 @@ bool HookRegistry::install(
     report(summary.str());
     return true;
 }
+
+void HookRegistry::disableBusinessHooks() {
+    publishShutdown();
+    waitForBusinessHooksToDrain();
+    if (_isBusinessDisabled.exchange(
+            true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    {
+        ShutdownUndoScope undoScope(*this);
+        if (_callbacks.finalizeShutdown)
+            _callbacks.finalizeShutdown();
+    }
+
+    std::lock_guard<std::mutex> lock(_statusMutex);
+    _status.isDisabled = true;
+}
+
+void HookRegistry::waitForBusinessHooksToDrain() {
+    std::unique_lock<std::mutex> lock(_drainMutex);
+    _drainCv.wait(lock, [this] {
+        return _activeDispatches.load(
+                   std::memory_order_acquire) == 0;
+    });
+}
+
+void HookRegistry::publishShutdown() noexcept {
+    _isShuttingDown.store(true, std::memory_order_release);
+}
+
+HookRegistryStatus HookRegistry::status() const noexcept {
+    std::lock_guard<std::mutex> lock(_statusMutex);
+    return _status;
+}
+
+float HookRegistry::sampleRawPressure() const noexcept {
+    return _originalGetAnyPressure
+        ? _originalGetAnyPressure()
+        : 0.0f;
+}
+
+void HookRegistry::report(const std::string& message) const {
+    if (_callbacks.log) {
+        try {
+            _callbacks.log(message.c_str());
+        } catch (...) {
+        }
+    }
+}
+
+void HookRegistry::onQuitRequested() noexcept {
+    if (_isQuitEntered.exchange(
+            true, std::memory_order_acq_rel)) {
+        return;
+    }
+    try {
+        publishShutdown();
+        if (_callbacks.beginShutdown)
+            _callbacks.beginShutdown();
+        if (_callbacks.waitForRenderHooks)
+            _callbacks.waitForRenderHooks();
+        disableBusinessHooks();
+    } catch (...) {
+        try {
+            report("Game runtime shutdown callback failed");
+        } catch (...) {
+        }
+    }
+}
+
+HookRegistry* HookRegistry::isActive() noexcept {
+    return activeRegistry.load(std::memory_order_acquire);
+}
+
+void HookRegistry::notifyDispatchEnded(
+    HookRegistry& registry) noexcept {
+    const auto previous = registry._activeDispatches.fetch_sub(
+        1, std::memory_order_acq_rel);
+    if (previous == 1)
+        registry._drainCv.notify_all();
+}
 }
