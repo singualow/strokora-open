@@ -892,4 +892,95 @@ void HookRegistry::detourDrawRedo(
             }
         });
 }
+
+void HookRegistry::detourScrollBrushUpdate(void* object) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalScrollBrushUpdate)
+            registry->_originalScrollBrushUpdate(object);
+        return;
+    }
+
+    ScrollBrushUpdateContext context{ScrollBrushRef(object)};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalScrollBrushUpdate) {
+                registry->_originalScrollBrushUpdate(
+                    context.object.get());
+            }
+        });
+}
+
+void HookRegistry::detourMultiEraserActivate(void* object) {
+    auto* registry = isActive();
+    if (!registry) return;
+    DispatchScope scope(registry);
+    if (!scope) { registry->_originalMultiEraserActivate(object); return; }
+    MultiEraserActivateContext context{MultiEraserRef(object)};
+    dispatchHook(registry->_bus, context, [&] { registry->_originalMultiEraserActivate(object); });
+}
+
+void HookRegistry::detourMultiEraserUpdate(void* object) {
+    auto* registry = isActive();
+    if (!registry) return;
+    DispatchScope scope(registry);
+    if (!scope) { registry->_originalMultiEraserUpdate(object); return; }
+    MultiEraserUpdateContext context{MultiEraserRef(object)};
+    dispatchHook(registry->_bus, context, [&] { registry->_originalMultiEraserUpdate(object); });
+}
+
+void HookRegistry::detourPaletteUpdate(void* object) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalPaletteUpdate)
+            registry->_originalPaletteUpdate(object);
+        return;
+    }
+
+    PaletteUpdateContext context{PaletteManagerRef(object)};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalPaletteUpdate) {
+                registry->_originalPaletteUpdate(
+                    context.object.get());
+            }
+        });
+}
+
+bool HookRegistry::detourGameShortcutInput(
+    std::uint8_t action,
+    std::uint8_t hold) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return false;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalGameShortcutInput
+            ? registry->_originalGameShortcutInput(action, hold)
+            : false;
+    }
+
+    GameShortcutInputContext context{action, hold != 0};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        const bool value = registry->_originalGameShortcutInput
+            ? registry->_originalGameShortcutInput(
+                  context.shortcutAction,
+                  context.isHold ? 1 : 0)
+            : false;
+        context.recordOriginalResult(value);
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(false);
+}
 }
