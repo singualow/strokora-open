@@ -785,4 +785,111 @@ void HookRegistry::detourFinishDrawable(
             }
         });
 }
+
+void HookRegistry::detourExecuteClear(
+    void* drawModule,
+    int trigger,
+    std::uint8_t sync) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalExecuteClear) {
+            registry->_originalExecuteClear(
+                drawModule, trigger, sync);
+        }
+        return;
+    }
+
+    ExecuteClearContext context{
+        DrawModuleRef(drawModule),
+        trigger,
+        sync != 0};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalExecuteClear) {
+                registry->_originalExecuteClear(
+                    context.drawModule.get(),
+                    context.trigger,
+                    context.isSync ? 1u : 0u);
+            }
+        });
+}
+
+void HookRegistry::detourUndoAdd(
+    void* undoSystem, void* undo) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry, true);
+    if (!scope) {
+        if (registry->_originalUndoAdd)
+            registry->_originalUndoAdd(undoSystem, undo);
+        return;
+    }
+
+    UndoAddContext context{
+        UndoSystemRef(undoSystem), UndoEventRef(undo)};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalUndoAdd) {
+                registry->_originalUndoAdd(
+                    context.undoSystem.get(),
+                    context.undo.get());
+            }
+        });
+}
+
+void HookRegistry::detourDrawUndo(
+    void* drawModule, int trigger) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalDrawUndo)
+            registry->_originalDrawUndo(drawModule, trigger);
+        return;
+    }
+
+    DrawUndoContext context{DrawModuleRef(drawModule), trigger};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalDrawUndo) {
+                registry->_originalDrawUndo(
+                    context.drawModule.get(), context.trigger);
+            }
+        });
+}
+
+void HookRegistry::detourDrawRedo(
+    void* drawModule, int trigger) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalDrawRedo)
+            registry->_originalDrawRedo(drawModule, trigger);
+        return;
+    }
+
+    DrawRedoContext context{DrawModuleRef(drawModule), trigger};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalDrawRedo) {
+                registry->_originalDrawRedo(
+                    context.drawModule.get(), context.trigger);
+            }
+        });
+}
 }
