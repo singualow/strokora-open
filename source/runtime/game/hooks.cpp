@@ -1361,4 +1361,117 @@ void* HookRegistry::detourGetLayerOwnedDrawables(
     registry->_bus.dispatchAfter(context);
     return context.resultOr(DrawableListRef{}).get();
 }
+
+
+
+void HookRegistry::detourEndingAccolades(void* manager, void* infos) {
+    auto* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalEndingAccolades)
+            registry->_originalEndingAccolades(manager, infos);
+        return;
+    }
+    EndingGuard::SetupContext context{EndingGuard::ManagerRef(manager)};
+    dispatchHook(registry->_bus, context, [&] {
+        if (registry->_originalEndingAccolades)
+            registry->_originalEndingAccolades(manager, infos);
+    });
+}
+
+void HookRegistry::detourSaveSketchbook(
+    void* sketchbook,
+    void* lines,
+    std::uint8_t isPixelArt,
+    int granularity,
+    int canvasWidth,
+    int canvasHeight,
+    std::uint8_t layerOverride) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalSaveSketchbook) {
+            registry->_originalSaveSketchbook(
+                sketchbook, lines, isPixelArt, granularity,
+                canvasWidth, canvasHeight, layerOverride);
+        }
+        return;
+    }
+
+    SketchbookLayers::SaveDuplicateContext context{
+        isPixelArt != 0, layerOverride != 0};
+    dispatchHook(registry->_bus, context, [&] {
+        if (registry->_originalSaveSketchbook) {
+            registry->_originalSaveSketchbook(
+                sketchbook, lines, isPixelArt, granularity,
+                canvasWidth, canvasHeight,
+                context.matchDrawingLayerOverride ? 1 : 0);
+        }
+    });
+}
+
+int HookRegistry::detourSendDrawingMessage(void* controller, void* message, std::uint8_t hostOnly, std::uint8_t self) {
+    auto* registry = isActive();
+    if (!registry || !registry->_originalSendDrawingMessage) return 0;
+    DispatchScope scope(registry);
+    if (!scope) return registry->_originalSendDrawingMessage(controller, message, hostOnly, self);
+    SendDrawingMessageContext context{SyncControllerRef(controller), PartyMessageRef(message), hostOnly != 0, self != 0};
+    dispatchHook(registry->_bus, context, [&] {
+        return registry->_originalSendDrawingMessage(
+            context.controller.get(), context.message.get(), context.onlyHostCanSend, context.includingSelf);
+    });
+    return context.resultOr(0);
+}
+
+void HookRegistry::detourReceiveSyncLine(void* module, void* message) {
+    auto* registry = isActive();
+    if (!registry) return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalReceiveSyncLine) registry->_originalReceiveSyncLine(module, message);
+        return;
+    }
+    ReceiveSyncLineContext context{DrawModuleRef(module), PartyMessageRef(message)};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal() && registry->_originalReceiveSyncLine) {
+        registry->_originalReceiveSyncLine(context.drawModule.get(), context.message.get());
+        context.recordOriginalCalled();
+    }
+    registry->_bus.dispatchAfter(context);
+}
+
+
+bool HookRegistry::detourDrawWorldCoords(
+    void* drawModule,
+    Vector2* worldPoint) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return false;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalDrawWorldCoords
+            ? registry->_originalDrawWorldCoords(drawModule, worldPoint)
+            : false;
+    }
+
+    DrawWorldCoordsContext context{DrawModuleRef(drawModule)};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        Vector2 originalPoint{};
+        const bool value = registry->_originalDrawWorldCoords
+            ? registry->_originalDrawWorldCoords(drawModule, &originalPoint)
+            : false;
+        context.point = originalPoint;
+        context.recordOriginalResult(value);
+    }
+    registry->_bus.dispatchAfter(context);
+    const bool result = context.resultOr(false);
+    if (result && worldPoint)
+        *worldPoint = context.point;
+    return result;
+}
 }
