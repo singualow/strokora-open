@@ -1186,4 +1186,179 @@ float HookRegistry::detourGetAnyPressure() {
     registry->_bus.dispatchAfter(context);
     return context.resultOr(0.0f);
 }
+
+bool HookRegistry::detourChainCanDraw(void* drawModule) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return false;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalChainCanDraw
+            ? registry->_originalChainCanDraw(drawModule)
+            : false;
+    }
+
+    ChainCanDrawContext context{DrawModuleRef(drawModule)};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        const bool isOriginalValue = registry->_originalChainCanDraw
+            ? registry->_originalChainCanDraw(
+                  context.drawModule.get())
+            : false;
+        context.recordOriginalResult(isOriginalValue);
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(false);
+}
+
+bool HookRegistry::detourGamePaused() {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return true;
+    DispatchScope scope(registry);
+    if (!scope)
+        return registry->_originalGamePaused ? registry->_originalGamePaused() : true;
+
+    GamePausedContext context;
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        context.recordOriginalResult(
+            registry->_originalGamePaused ? registry->_originalGamePaused() : true);
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(true);
+}
+
+bool HookRegistry::detourDrawSurfaceHit() {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return false;
+    DispatchScope scope(registry);
+    if (!scope)
+        return registry->_originalDrawSurfaceHit ? registry->_originalDrawSurfaceHit() : false;
+    DrawSurfaceHitContext context;
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal())
+        context.recordOriginalResult(
+            registry->_originalDrawSurfaceHit ? registry->_originalDrawSurfaceHit() : false);
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(false);
+}
+
+bool HookRegistry::detourDrawCanDraw(void* drawModule) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return false;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalDrawCanDraw
+            ? registry->_originalDrawCanDraw(drawModule)
+            : false;
+    }
+
+    DrawCanDrawContext context{DrawModuleRef(drawModule)};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        const bool isOriginalValue = registry->_originalDrawCanDraw
+            ? registry->_originalDrawCanDraw(
+                  context.drawModule.get())
+            : false;
+        context.recordOriginalResult(isOriginalValue);
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(false);
+}
+
+bool HookRegistry::detourSyncCanDraw(void* drawModule) {
+    auto* registry = isActive();
+    if (!registry) return false;
+    DispatchScope scope(registry);
+    if (!scope)
+        return registry->_originalSyncCanDraw ? registry->_originalSyncCanDraw(drawModule) : false;
+    SyncCanDrawContext context{DrawModuleRef(drawModule)};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal())
+        context.recordOriginalResult(registry->_originalSyncCanDraw
+            ? registry->_originalSyncCanDraw(context.drawModule.get()) : false);
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(false);
+}
+
+bool HookRegistry::detourLayerPreventDraw(void* drawModule) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return false;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalLayerPreventDraw
+            ? registry->_originalLayerPreventDraw(drawModule)
+            : false;
+    }
+
+    LayerPreventDrawContext context{DrawModuleRef(drawModule)};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        const bool isOriginalValue = registry->_originalLayerPreventDraw
+            ? registry->_originalLayerPreventDraw(
+                  context.drawModule.get())
+            : false;
+        context.recordOriginalResult(isOriginalValue);
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(false);
+}
+
+void* HookRegistry::detourGetOwnedDrawables(
+    void* drawModule) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return nullptr;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalGetOwnedDrawables
+            ? registry->_originalGetOwnedDrawables(drawModule)
+            : nullptr;
+    }
+
+    GetOwnedDrawablesContext context{
+        DrawModuleRef(drawModule)};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        void* value = registry->_originalGetOwnedDrawables
+            ? registry->_originalGetOwnedDrawables(
+                  context.drawModule.get())
+            : nullptr;
+        context.recordOriginalResult(DrawableListRef(value));
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(DrawableListRef{}).get();
+}
+
+void* HookRegistry::detourGetLayerOwnedDrawables(
+    void* drawModule) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return nullptr;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalGetLayerOwnedDrawables
+            ? registry->_originalGetLayerOwnedDrawables(
+                  drawModule)
+            : nullptr;
+    }
+
+    GetLayerOwnedDrawablesContext context{
+        DrawModuleRef(drawModule)};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        void* value =
+            registry->_originalGetLayerOwnedDrawables
+            ? registry->_originalGetLayerOwnedDrawables(
+                  context.drawModule.get())
+            : nullptr;
+        context.recordOriginalResult(DrawableListRef(value));
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(DrawableListRef{}).get();
+}
 }
