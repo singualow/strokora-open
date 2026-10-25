@@ -983,4 +983,115 @@ bool HookRegistry::detourGameShortcutInput(
     registry->_bus.dispatchAfter(context);
     return context.resultOr(false);
 }
+
+bool HookRegistry::detourActivateTool(void* drawModule, int tool, std::uint8_t force, std::uint8_t allowColorReset) {
+    auto* registry = isActive();
+    if (!registry || !registry->_originalActivateTool) return false;
+    DispatchScope scope(registry);
+    if (!scope) return registry->_originalActivateTool(drawModule, tool, force, allowColorReset);
+    ActivateToolContext context{DrawModuleRef(drawModule), tool, force != 0, allowColorReset != 0};
+    dispatchHook(registry->_bus, context, [&] {
+        return registry->_originalActivateTool(
+            context.drawModule.get(), context.tool, context.force, context.allowColorReset);
+    });
+    return context.resultOr(false);
+}
+
+bool HookRegistry::detourComicActivateTool(void* drawModule, int tool, std::uint8_t force, std::uint8_t allowColorReset) {
+    auto* registry = isActive();
+    if (!registry || !registry->_originalComicActivateTool) return false;
+    DispatchScope scope(registry);
+    if (!scope) return registry->_originalComicActivateTool(drawModule, tool, force, allowColorReset);
+    ComicActivateToolContext context{DrawModuleRef(drawModule), tool, force != 0, allowColorReset != 0};
+    dispatchHook(registry->_bus, context, [&] {
+        return registry->_originalComicActivateTool(
+            context.drawModule.get(), context.tool, context.force, context.allowColorReset);
+    });
+    return context.resultOr(false);
+}
+
+void HookRegistry::detourFinishShape(void* object) {
+    HookRegistry* registry = isActive();
+    if (!registry || !registry->_originalFinishShape) return;
+    DispatchScope scope(registry);
+    if (!scope) return registry->_originalFinishShape(object);
+    FinishShapeContext context{ShapeCreatorRef(object)};
+    dispatchHook(registry->_bus, context, [&] { registry->_originalFinishShape(object); });
+}
+
+void HookRegistry::detourShapeUpdate(void* object) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalShapeUpdate)
+            registry->_originalShapeUpdate(object);
+        return;
+    }
+
+    ShapeUpdateContext context{ShapeCreatorRef(object)};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalShapeUpdate) {
+                registry->_originalShapeUpdate(
+                    context.shapeCreator.get());
+            }
+        });
+}
+
+bool HookRegistry::detourLineIntersectsItself(void* points) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return false;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalIntersects
+            ? registry->_originalIntersects(points)
+            : false;
+    }
+
+    LineIntersectsItselfContext context{
+        PolylinePointsRef(points)};
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        const bool isOriginalValue = registry->_originalIntersects
+            ? registry->_originalIntersects(context.points.get())
+            : false;
+        context.recordOriginalResult(isOriginalValue);
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(false);
+}
+
+void HookRegistry::detourScissorPointerEnter(
+    void* eraser, void* pointerEvent) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalScissorPointerEnter) {
+            registry->_originalScissorPointerEnter(
+                eraser, pointerEvent);
+        }
+        return;
+    }
+
+    ScissorPointerEnterContext context{
+        SelectiveLineEraseRef(eraser),
+        PointerEventRef(pointerEvent)};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalScissorPointerEnter) {
+                registry->_originalScissorPointerEnter(
+                    context.lineEraser.get(),
+                    context.pointerEvent.get());
+            }
+        });
+}
 }
