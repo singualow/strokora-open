@@ -1094,4 +1094,96 @@ void HookRegistry::detourScissorPointerEnter(
             }
         });
 }
+
+void HookRegistry::detourEraseDrawable(void* drawModule, void* drawable) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalEraseDrawable)
+            registry->_originalEraseDrawable(drawModule, drawable);
+        return;
+    }
+    EraseDrawableContext context{DrawModuleRef(drawModule), DrawableRef(drawable)};
+    dispatchHook(registry->_bus, context, [&] {
+        if (registry->_originalEraseDrawable)
+            registry->_originalEraseDrawable(context.drawModule.get(), context.drawable.get());
+    });
+}
+
+void HookRegistry::detourLoadBlockedLines(
+    void* matrix, void* existingLines) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalLoadBlockedLines) {
+            registry->_originalLoadBlockedLines(
+                matrix, existingLines);
+        }
+        return;
+    }
+
+    LoadBlockedLinesContext context{
+        CollisionMatrixRef(matrix),
+        ExistingLinesRef(existingLines)};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [&] {
+            if (registry->_originalLoadBlockedLines) {
+                registry->_originalLoadBlockedLines(
+                    context.collisionMatrix.get(),
+                    context.existingLines.get());
+            }
+        });
+}
+
+bool HookRegistry::detourGetPrimaryDown() {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return false;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalGetPrimaryDown
+            ? registry->_originalGetPrimaryDown()
+            : false;
+    }
+
+    GetPrimaryDownContext context;
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        const bool isOriginalValue = registry->_originalGetPrimaryDown
+            ? registry->_originalGetPrimaryDown()
+            : false;
+        context.recordOriginalResult(isOriginalValue);
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(false);
+}
+
+float HookRegistry::detourGetAnyPressure() {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return 0.0f;
+    DispatchScope scope(registry);
+    if (!scope) {
+        return registry->_originalGetAnyPressure
+            ? registry->_originalGetAnyPressure()
+            : 0.0f;
+    }
+
+    GetAnyPressureContext context;
+    registry->_bus.dispatchBefore(context);
+    if (context.shouldCallOriginal()) {
+        const float value = registry->_originalGetAnyPressure
+            ? registry->_originalGetAnyPressure()
+            : 0.0f;
+        context.recordOriginalResult(value);
+    }
+    registry->_bus.dispatchAfter(context);
+    return context.resultOr(0.0f);
+}
 }
