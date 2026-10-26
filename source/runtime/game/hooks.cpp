@@ -1474,4 +1474,210 @@ bool HookRegistry::detourDrawWorldCoords(
         *worldPoint = context.point;
     return result;
 }
+
+void HookRegistry::detourLobbyPlayerNameSet(
+    void* playerInfo,
+    void* playerName,
+    std::uint8_t isSelf,
+    std::uint8_t isHost,
+    std::uint8_t isMuted,
+    void* character,
+    std::uint8_t isCharacterLoaded) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalLobbyPlayerNameSet) {
+            registry->_originalLobbyPlayerNameSet(
+                playerInfo,
+                playerName,
+                isSelf,
+                isHost,
+                isMuted,
+                character,
+                isCharacterLoaded);
+        }
+        return;
+    }
+
+    LobbyPlayerNameSetContext context{
+        PlayerNameOwnerRef(playerInfo),
+        ManagedStringRef(playerName),
+        isSelf != 0};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [registry,
+         playerInfo,
+         playerName,
+         isSelf,
+         isHost,
+         isMuted,
+         character,
+         isCharacterLoaded]() {
+            if (registry->_originalLobbyPlayerNameSet) {
+                registry->_originalLobbyPlayerNameSet(
+                    playerInfo,
+                    playerName,
+                    isSelf,
+                    isHost,
+                    isMuted,
+                    character,
+                    isCharacterLoaded);
+            }
+        });
+}
+
+void HookRegistry::detourPlayerListNameSet(
+    void* playerCard,
+    void* playerId,
+    std::uint8_t playerIndex,
+    void* playerName,
+    std::uint8_t isSelf,
+    void* platformInfo) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalPlayerListNameSet) {
+            registry->_originalPlayerListNameSet(
+                playerCard,
+                playerId,
+                playerIndex,
+                playerName,
+                isSelf,
+                platformInfo);
+        }
+        return;
+    }
+
+    PlayerListNameSetContext context{
+        PlayerNameOwnerRef(playerCard),
+        ManagedStringRef(playerName),
+        isSelf != 0};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [registry,
+         playerCard,
+         playerId,
+         playerIndex,
+         playerName,
+         isSelf,
+         platformInfo]() {
+            if (registry->_originalPlayerListNameSet) {
+                registry->_originalPlayerListNameSet(
+                    playerCard,
+                    playerId,
+                    playerIndex,
+                    playerName,
+                    isSelf,
+                    platformInfo);
+            }
+        });
+}
+
+void HookRegistry::detourPlayerAvatarHeadInit(
+    void* avatarHead,
+    void* characterHead,
+    void* playerName,
+    int state,
+    std::uint8_t isSelf,
+    int streamingService) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalPlayerAvatarHeadInit) {
+            registry->_originalPlayerAvatarHeadInit(
+                avatarHead,
+                characterHead,
+                playerName,
+                state,
+                isSelf,
+                streamingService);
+        }
+        return;
+    }
+
+    PlayerAvatarHeadInitContext context{
+        PlayerNameOwnerRef(avatarHead),
+        ManagedStringRef(playerName),
+        isSelf != 0};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [registry,
+         avatarHead,
+         characterHead,
+         playerName,
+         state,
+         isSelf,
+         streamingService]() {
+            if (registry->_originalPlayerAvatarHeadInit) {
+                registry->_originalPlayerAvatarHeadInit(
+                    avatarHead,
+                    characterHead,
+                    playerName,
+                    state,
+                    isSelf,
+                    streamingService);
+            }
+        });
+}
+
+void HookRegistry::detourLobbyChatAddText(
+    void* chatLine,
+    void* playerName,
+    void* message,
+    void* formattedText) {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return;
+    DispatchScope scope(registry);
+    if (!scope) {
+        if (registry->_originalLobbyChatAddText) {
+            registry->_originalLobbyChatAddText(
+                chatLine,
+                playerName,
+                message,
+                formattedText);
+        }
+        return;
+    }
+
+    LobbyChatAddTextContext context{
+        PlayerNameOwnerRef(chatLine),
+        ManagedStringRef(playerName)};
+    dispatchHook(
+        registry->_bus,
+        context,
+        [registry,
+         chatLine,
+         playerName,
+         message,
+         formattedText]() {
+            if (registry->_originalLobbyChatAddText) {
+                registry->_originalLobbyChatAddText(
+                    chatLine,
+                    playerName,
+                    message,
+                    formattedText);
+            }
+        });
+}
+
+bool HookRegistry::detourAppQuit() {
+    HookRegistry* registry = isActive();
+    if (!registry)
+        return true;
+    registry->onQuitRequested();
+    return registry->_originalAppQuit
+        ? registry->_originalAppQuit()
+        : true;
+}
+
 }
