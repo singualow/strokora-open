@@ -344,4 +344,78 @@ void RuntimeCore::finalizeShutdown() {
     std::lock_guard<std::mutex> lock(_statusMutex);
     _statusText = "插件已停止";
 }
+
+void RuntimeCore::tick(bool isUserInputAvailable) {
+    if (!_initialized.load(std::memory_order_acquire) ||
+        _shuttingDown.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (!_sceneStartupComplete.load(std::memory_order_acquire))
+        return;
+    _isUserInputAvailable.store(
+        isUserInputAvailable,
+        std::memory_order_release);
+    if (!activateOnMainThread())
+        return;
+    _input.publishFrame(isUserInputAvailable);
+    _input.maskModuleInput(!isUserInputAvailable);
+    drainCommands();
+    drainPersistence();
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= _nextShortcutRefresh) {
+        _persistence.updateGameShortcuts(_game.gameShortcutBindings());
+        _nextShortcutRefresh = now + std::chrono::seconds(1);
+    }
+    _game.tickPrivacy();
+    _game.refreshScenePhase();
+    _modules.tick({isUserInputAvailable});
+}
+
+void RuntimeCore::drainCommands() {
+    _modules.drainSettings();
+    std::vector<std::tuple<Core::ModuleId, ConfigKey, bool>> configs;
+    std::vector<std::tuple<Core::ModuleId, ConfigKey, int>> integerConfigs;
+    {
+        std::lock_guard<std::mutex> lock(_commandMutex);
+        configs.swap(_pendingConfigs);
+        integerConfigs.swap(_pendingIntegerConfigs);
+    }
+    for (const auto& [id, key, value] : configs) {
+        const Core::Result applied =
+            _modules.configChanged(id, key, value);
+        if (applied) {
+            const Core::Result persisted =
+                _persistence.setConfig(id, key, value);
+            if (!persisted)
+                log("Applied module config could not be persisted");
+        } else {
+            log("Module config was not persisted because applying it failed");
+        }
+    }
+    for (const auto& [id, key, value] : integerConfigs) {
+        const Core::Result applied =
+            _modules.integerConfigChanged(id, key, value);
+        if (applied) {
+            const Core::Result persisted =
+                _persistence.setIntegerConfig(id, key, value);
+            if (!persisted)
+                log("Applied integer module config could not be persisted");
+        } else {
+            log("Integer module config was not persisted because applying it failed");
+        }
+    }
+}
+
+bool RuntimeCore::drainPersistence() {
+    return !_persistence.drain().hasPending;
+}
+
+void RuntimeCore::drainPersistenceForShutdown() {
+    constexpr int ConMaximumDrainAttempts = 3;
+    for (int attempt = 0; attempt < ConMaximumDrainAttempts; ++attempt) {
+        if (drainPersistence())
+            return;
+    }
+    log("Persistence still has pending writes after shutdown retries");
+}
 }
