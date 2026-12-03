@@ -418,4 +418,92 @@ void RuntimeCore::drainPersistenceForShutdown() {
     }
     log("Persistence still has pending writes after shutdown retries");
 }
+
+std::optional<Core::ModuleStatus> RuntimeCore::status(Core::ModuleId id) const {
+    return _modules.status(id);
+}
+
+std::vector<Core::ModuleStatus> RuntimeCore::statuses() const {
+    return _modules.statuses();
+}
+
+bool RuntimeCore::setEnabled(Core::ModuleId id, bool enabled) {
+    Core::Result result;
+    {
+        std::lock_guard<std::mutex> lock(_commandMutex);
+        result = _modules.requestEnabled(id, enabled);
+    }
+    if (result && _callbacks.requestMainThreadTick)
+        _callbacks.requestMainThreadTick();
+    return static_cast<bool>(result);
+}
+
+std::optional<bool> RuntimeCore::config(Core::ModuleId id, ConfigKey key) const {
+    return _persistence.config(id, key);
+}
+
+Core::SettingsSnapshot RuntimeCore::settings(Core::ModuleId id) const {
+    return _modules.settings(id);
+}
+
+Core::Result RuntimeCore::requestSetting(Core::ModuleId id, Core::SettingId key, Core::SettingValue value) {
+    const auto result = _modules.requestSetting(id, key, std::move(value));
+    if (result && _callbacks.requestMainThreadTick) _callbacks.requestMainThreadTick();
+    return result;
+}
+
+Core::Result RuntimeCore::config(Core::ModuleId id, ConfigKey key, bool value) {
+    if (!_persistence.config(id, key))
+        return Core::Result::failure("config key does not belong to module");
+    {
+        std::lock_guard<std::mutex> lock(_commandMutex);
+        _pendingConfigs.emplace_back(id, key, value);
+    }
+    if (_callbacks.requestMainThreadTick)
+        _callbacks.requestMainThreadTick();
+    return Core::Result::ok("config queued on the game main thread");
+}
+
+std::optional<int> RuntimeCore::integerConfig(
+    Core::ModuleId id,
+    ConfigKey key) const {
+    return _persistence.integerConfig(id, key);
+}
+
+Core::Result RuntimeCore::config(Core::ModuleId id, ConfigKey key, int value) {
+    if (!_persistence.integerConfig(id, key))
+        return Core::Result::failure("config key does not belong to module");
+    {
+        std::lock_guard<std::mutex> lock(_commandMutex);
+        _pendingIntegerConfigs.emplace_back(id, key, value);
+    }
+    if (_callbacks.requestMainThreadTick)
+        _callbacks.requestMainThreadTick();
+    return Core::Result::ok("config queued on the game main thread");
+}
+
+
+ShortcutBinding RuntimeCore::shortcut(ShortcutId id) const {
+    return _persistence.binding(id);
+}
+
+ShortcutSnapshot RuntimeCore::shortcutSnapshot() const {
+    return _persistence.shortcutSnapshot();
+}
+
+Core::Result RuntimeCore::setShortcut(
+    ShortcutId id,
+    ShortcutBinding binding) {
+    const Core::Result result = _persistence.setShortcut(id, binding);
+    if (result && _callbacks.requestMainThreadTick)
+        _callbacks.requestMainThreadTick();
+    return result;
+}
+
+Core::Result RuntimeCore::resetShortcuts() {
+    const Core::Result result = _persistence.resetShortcuts();
+    if (result && _callbacks.requestMainThreadTick)
+        _callbacks.requestMainThreadTick();
+    return result;
+}
 }
