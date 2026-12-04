@@ -506,4 +506,91 @@ Core::Result RuntimeCore::resetShortcuts() {
         _callbacks.requestMainThreadTick();
     return result;
 }
+
+void RuntimeCore::onInputMessage(
+    std::uint32_t message,
+    std::uintptr_t wordParameter,
+    std::intptr_t longParameter) {
+    if (_state.load(std::memory_order_acquire) == RuntimeState::Ready) {
+        _ui.onWindowMessage(message, wordParameter);
+        _input.onWindowMessage(message, wordParameter, longParameter);
+    }
+}
+
+Core::Result RuntimeCore::setGameMouseBlocked(bool isBlocked) {
+    return _game.setGameMouseEnabled(!isBlocked);
+}
+
+void RuntimeCore::present(RenderFrame frame) {
+    if (_state.load(std::memory_order_acquire) != RuntimeState::Ready)
+        return;
+    frame.isRightButtonDown = frame.isGameForeground &&
+        _input.isLiveDown(Capabilities::InputKeys::ConMouseRight);
+    _ui.prepareFrame(std::move(frame));
+    _modules.present();
+}
+
+void RuntimeCore::overlay() {
+    if (_state.load(std::memory_order_acquire) != RuntimeState::Ready)
+        return;
+    if (shouldSuppressModuleUi()) {
+        _ui.resetLayerSelector();
+        _ui.resetCanvasTransformOverlay();
+    } else
+        _modules.overlay();
+    _ui.renderOverlay();
+}
+
+RuntimeState RuntimeCore::state() const noexcept {
+    return _state.load(std::memory_order_acquire);
+}
+
+const char* RuntimeCore::statusText() const {
+    thread_local std::string value;
+    std::lock_guard<std::mutex> lock(_statusMutex);
+    value = _statusText;
+    return value.c_str();
+}
+
+const char* RuntimeCore::currentSceneText() const noexcept {
+    return scenePhaseText(_game.scenePhase()).data();
+}
+
+bool RuntimeCore::shouldSuppressModuleUi() const {
+    const auto immersive = _modules.status(Core::ModuleIds::ConImmersiveMode);
+    const bool hide = _modules.settings(Core::ModuleIds::ConImmersiveMode).valueOr(
+        ImmersiveSettings::ConHidePlugin, ImmersiveSettings::defaultValue(ImmersiveSettings::ConHidePlugin));
+    return immersive && immersive->isEnabled() && hide &&
+           _ui.isImmersiveModeActive();
+}
+
+bool RuntimeCore::shouldToggleOnRightClick() const {
+    const auto setting = _modules.status(Core::ModuleIds::ConClickToggle);
+    return setting && setting->isEnabled() && !LobbyFullscreen::isActive();
+}
+
+bool RuntimeCore::isRightClickReserved() const {
+    return _ui.isRightClickReserved();
+}
+
+bool RuntimeCore::consumeRightClickToggleSuppression() {
+    return _ui.consumeRightClickToggleSuppression();
+}
+
+bool RuntimeCore::isOverlayActive(OverlayKind kind) const {
+    return _ui.isOverlayActive(kind);
+}
+
+bool RuntimeCore::isOverlayHit(
+        OverlayKind kind,
+        float x,
+        float y) const {
+    return _ui.isOverlayHit(kind, x, y);
+}
+
+void RuntimeCore::log(std::string_view message) const {
+    if (_callbacks.log)
+        _callbacks.log(message);
+}
+
 }
