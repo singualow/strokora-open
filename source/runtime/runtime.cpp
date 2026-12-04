@@ -594,3 +594,345 @@ void RuntimeCore::log(std::string_view message) const {
 }
 
 }
+
+namespace Strokora::Game {
+namespace {
+
+std::atomic<Internal::RuntimeCore*> activeRuntime{nullptr};
+std::mutex runtimeMutex;
+std::string startupFailure;
+
+Internal::RuntimeCore* runtime() noexcept {
+    return activeRuntime.load(std::memory_order_acquire);
+}
+
+}
+
+void ModuleRuntime::initialize(HostCallbacks callbacks) {
+    std::lock_guard<std::mutex> lock(runtimeMutex);
+    if (runtime())
+        return;
+    auto* created = new (std::nothrow) Internal::RuntimeCore(
+        std::move(callbacks));
+    if (!created || !created->initialize()) {
+        delete created;
+        if (startupFailure.empty())
+            startupFailure = "Game runtime 初始化失败，请查看运行日志";
+        return;
+    }
+    startupFailure.clear();
+    activeRuntime.store(created, std::memory_order_release);
+}
+
+void ModuleRuntime::publishStartupFailure(std::string detail) {
+    std::lock_guard<std::mutex> lock(runtimeMutex);
+    if (!runtime())
+        startupFailure = std::move(detail);
+}
+
+void ModuleRuntime::notifySceneStartupComplete() {
+    if (auto* current = runtime())
+        current->notifySceneStartupComplete();
+}
+
+void ModuleRuntime::beginShutdown() {
+    if (auto* current = runtime())
+        current->publishShutdown();
+}
+
+void ModuleRuntime::disableRuntimeHooks() {
+    if (auto* current = runtime())
+        current->disableHooks();
+}
+
+Core::ModuleAdmin& ModuleRuntime::moduleAdmin() {
+    class View final : public Core::ModuleAdmin {
+        std::optional<Core::ModuleStatus> status(Core::ModuleId id) const override { return ModuleRuntime::status(id); }
+        std::vector<Core::ModuleStatus> statuses() const override { return ModuleRuntime::statuses(); }
+        std::vector<Core::ModuleDescriptor> descriptors() const override { return ModuleRuntime::descriptors(); }
+        bool setEnabled(Core::ModuleId id, bool enabled) override { return ModuleRuntime::setEnabled(id, enabled); }
+    };
+    static View view;
+    return view;
+}
+
+LegacyOptions& ModuleRuntime::legacyOptions() {
+    class View final : public LegacyOptions {
+        std::optional<bool> config(Core::ModuleId id, ConfigKey key) const override { return ModuleRuntime::config(id, key); }
+        std::optional<int> integerConfig(Core::ModuleId id, ConfigKey key) const override { return ModuleRuntime::integerConfig(id, key); }
+        Core::Result config(Core::ModuleId id, ConfigKey key, bool value) override { return ModuleRuntime::config(id, key, value); }
+        Core::Result config(Core::ModuleId id, ConfigKey key, int value) override { return ModuleRuntime::config(id, key, value); }
+    };
+    static View view;
+    return view;
+}
+
+ShortcutEditor& ModuleRuntime::shortcutEditor() {
+    class View final : public ShortcutEditor {
+        ShortcutBinding shortcut(ShortcutId id) const override { return ModuleRuntime::shortcut(id); }
+        ShortcutSnapshot shortcutSnapshot() const override { return ModuleRuntime::shortcutSnapshot(); }
+        Core::Result setShortcut(ShortcutId id, ShortcutBinding binding) override { return ModuleRuntime::setShortcut(id, binding); }
+        Core::Result resetShortcuts() override { return ModuleRuntime::resetShortcuts(); }
+    };
+    static View view;
+    return view;
+}
+
+
+RuntimeInfoSource& ModuleRuntime::runtimeInfo() {
+    class View final : public RuntimeInfoSource {
+        RuntimeState startupState() const noexcept override { return ModuleRuntime::startupState(); }
+        std::string statusText() const override { return ModuleRuntime::statusText(); }
+        std::string currentSceneText() const override { return ModuleRuntime::currentSceneText(); }
+    };
+    static View view;
+    return view;
+}
+
+WindowRuntime& ModuleRuntime::windowRuntime() {
+    class View final : public WindowRuntime {
+        void tick(bool available) override { ModuleRuntime::tick(available); }
+        void publishInputMessage(std::uint32_t message, std::uintptr_t word, std::intptr_t value) override {
+            ModuleRuntime::publishInputMessage(message, word, value);
+        }
+        Core::Result setGameMouseBlocked(bool blocked) override { return ModuleRuntime::setGameMouseBlocked(blocked); }
+        bool isOverlayActive(OverlayKind kind) const override { return ModuleRuntime::isOverlayActive(kind); }
+        bool isOverlayHit(OverlayKind kind, float x, float y) const override { return ModuleRuntime::isOverlayHit(kind, x, y); }
+    };
+    static View view;
+    return view;
+}
+
+RenderHost& ModuleRuntime::renderHost() {
+    class View final : public RenderHost {
+        void present(RenderFrame frame) override { ModuleRuntime::present(std::move(frame)); }
+        void overlay() override { ModuleRuntime::overlay(); }
+        bool shouldSuppressModuleUi() const override { return ModuleRuntime::shouldSuppressModuleUi(); }
+    };
+    static View view;
+    return view;
+}
+
+LifecycleHost& ModuleRuntime::lifecycleHost() {
+    class View final : public LifecycleHost {
+        void notifySceneStartupComplete() override { ModuleRuntime::notifySceneStartupComplete(); }
+        void beginShutdown() override { ModuleRuntime::beginShutdown(); }
+        void disableRuntimeHooks() override { ModuleRuntime::disableRuntimeHooks(); }
+    };
+    static View view;
+    return view;
+}
+
+RightClickPolicy& ModuleRuntime::rightClickPolicy() {
+    class View final : public RightClickPolicy {
+        bool shouldToggleOnRightClick() const override { return ModuleRuntime::shouldToggleOnRightClick(); }
+        bool isRightClickReserved() const override { return ModuleRuntime::isRightClickReserved(); }
+        bool consumeRightClickToggleSuppression() override { return ModuleRuntime::consumeRightClickToggleSuppression(); }
+    };
+    static View view;
+    return view;
+}
+
+void ModuleRuntime::tick(bool isUserInputAvailable) {
+    if (auto* current = runtime())
+        current->tick(isUserInputAvailable);
+}
+
+std::optional<Core::ModuleStatus> ModuleRuntime::status(Core::ModuleId id) {
+    auto* current = runtime();
+    return current ? current->status(id) : std::nullopt;
+}
+
+std::vector<Core::ModuleStatus> ModuleRuntime::statuses() {
+    auto* current = runtime();
+    return current ? current->statuses() : std::vector<Core::ModuleStatus>{};
+}
+
+std::vector<Core::ModuleDescriptor> ModuleRuntime::descriptors() {
+    std::vector<Core::ModuleDescriptor> result;
+    const auto& factories = Internal::builtinModuleFactories();
+    result.reserve(factories.size());
+    for (const auto& factory : factories) {
+        if (!factory.manifest)
+            continue;
+        try {
+            result.push_back(factory.manifest());
+        } catch (...) {}
+    }
+    return result;
+}
+
+bool ModuleRuntime::setEnabled(Core::ModuleId id, bool isEnabled) {
+    auto* current = runtime();
+    return current && current->setEnabled(id, isEnabled);
+}
+
+std::unique_ptr<Core::SettingsPort> ModuleRuntime::makeSettingsPort(Core::ModuleId id) {
+    class RuntimeSettingsPort final : public Core::SettingsPort {
+    public:
+        explicit RuntimeSettingsPort(Core::ModuleId owner) : _owner(owner) {}
+        Core::SettingsSnapshot snapshot() const override {
+            auto* current = runtime();
+            return current ? current->settings(_owner) : Core::SettingsSnapshot{};
+        }
+        Core::Result submit(Core::SettingId key, Core::SettingValue value) override {
+            auto* current = runtime();
+            return current ? current->requestSetting(_owner, key, std::move(value))
+                : Core::Result::failure("Game runtime is unavailable");
+        }
+    private:
+        Core::ModuleId _owner;
+    };
+    return std::make_unique<RuntimeSettingsPort>(id);
+}
+
+std::optional<bool> ModuleRuntime::config(Core::ModuleId id, ConfigKey key) {
+    auto* current = runtime();
+    return current ? current->config(id, key) : std::nullopt;
+}
+
+Core::Result ModuleRuntime::config(
+    Core::ModuleId id,
+    ConfigKey key,
+    bool value) {
+    auto* current = runtime();
+    return current
+        ? current->config(id, key, value)
+        : Core::Result::failure("Game runtime runtime is unavailable");
+}
+
+std::optional<int> ModuleRuntime::integerConfig(
+    Core::ModuleId id,
+    ConfigKey key) {
+    auto* current = runtime();
+    return current ? current->integerConfig(id, key) : std::nullopt;
+}
+
+Core::Result ModuleRuntime::config(
+    Core::ModuleId id,
+    ConfigKey key,
+    int value) {
+    auto* current = runtime();
+    return current
+        ? current->config(id, key, value)
+        : Core::Result::failure("Game runtime runtime is unavailable");
+}
+
+
+ShortcutBinding ModuleRuntime::shortcut(ShortcutId id) {
+    auto* current = runtime();
+    const auto index = static_cast<std::size_t>(id);
+    return current
+        ? current->shortcut(id)
+        : index < ConShortcutCount
+            ? ConDefaultShortcutBindings[index]
+            : ShortcutBinding{};
+}
+
+ShortcutSnapshot ModuleRuntime::shortcutSnapshot() {
+    auto* current = runtime();
+    if (current)
+        return current->shortcutSnapshot();
+    ShortcutSnapshot result;
+    result.bindings = ConDefaultShortcutBindings;
+    return result;
+}
+
+Core::Result ModuleRuntime::setShortcut(
+    ShortcutId id,
+    ShortcutBinding binding) {
+    auto* current = runtime();
+    return current
+        ? current->setShortcut(id, binding)
+        : Core::Result::failure("Game runtime runtime is unavailable");
+}
+
+Core::Result ModuleRuntime::resetShortcuts() {
+    auto* current = runtime();
+    return current
+        ? current->resetShortcuts()
+        : Core::Result::failure("Game runtime runtime is unavailable");
+}
+
+RuntimeState ModuleRuntime::startupState() noexcept {
+    auto* current = runtime();
+    if (current)
+        return current->state();
+    std::lock_guard<std::mutex> lock(runtimeMutex);
+    return startupFailure.empty() ? RuntimeState::Starting : RuntimeState::Failed;
+}
+
+const char* ModuleRuntime::statusText() {
+    auto* current = runtime();
+    if (current)
+        return current->statusText();
+    thread_local std::string value;
+    std::lock_guard<std::mutex> lock(runtimeMutex);
+    value = startupFailure.empty() ? "等待安装插件" : startupFailure;
+    return value.c_str();
+}
+
+const char* ModuleRuntime::currentSceneText() {
+    auto* current = runtime();
+    return current ? current->currentSceneText() : "识别中";
+}
+
+void ModuleRuntime::publishInputMessage(
+    std::uint32_t message,
+    std::uintptr_t wordParameter,
+    std::intptr_t longParameter) {
+    if (auto* current = runtime())
+        current->onInputMessage(message, wordParameter, longParameter);
+}
+
+Core::Result ModuleRuntime::setGameMouseBlocked(bool isBlocked) {
+    auto* current = runtime();
+    return current
+        ? current->setGameMouseBlocked(isBlocked)
+        : Core::Result::failure("module runtime is unavailable");
+}
+
+void ModuleRuntime::present(RenderFrame frame) {
+    if (auto* current = runtime())
+        current->present(std::move(frame));
+}
+
+void ModuleRuntime::overlay() {
+    if (auto* current = runtime())
+        current->overlay();
+}
+
+bool ModuleRuntime::shouldSuppressModuleUi() {
+    auto* current = runtime();
+    return current && current->shouldSuppressModuleUi();
+}
+
+bool ModuleRuntime::shouldToggleOnRightClick() {
+    auto* current = runtime();
+    return current && current->shouldToggleOnRightClick();
+}
+
+bool ModuleRuntime::isRightClickReserved() {
+    auto* current = runtime();
+    return current && current->isRightClickReserved();
+}
+
+bool ModuleRuntime::consumeRightClickToggleSuppression() {
+    auto* current = runtime();
+    return current && current->consumeRightClickToggleSuppression();
+}
+
+bool ModuleRuntime::isOverlayActive(OverlayKind kind) {
+    auto* current = runtime();
+    return current && current->isOverlayActive(kind);
+}
+
+bool ModuleRuntime::isOverlayHit(
+        OverlayKind kind,
+        float x,
+        float y) {
+    auto* current = runtime();
+    return current && current->isOverlayHit(kind, x, y);
+}
+
+}
