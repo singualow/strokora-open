@@ -475,5 +475,139 @@ static bool tryRebindCapturedSwapChain(
     capturedSwapChain.acquire(candidateSwapChain);
     return true;
 }
+
+static void setGameMouseBlocked(bool isBlocked) {
+    if (isBlocked == isGameMouseBlocked)
+        return;
+    const auto result =
+        runtimeViews ? runtimeViews->window.setGameMouseBlocked(isBlocked)
+            : Strokora::Core::Result::failure("module runtime is unavailable");
+    if (result) {
+        isGameMouseBlocked = isBlocked;
+        isMouseInputFailureLogged = false;
+    } else if (!isMouseInputFailureLogged) {
+        Strokora::Diagnostics::log(
+            "GUI mouse capture failed: %s",
+            result.message.c_str());
+        isMouseInputFailureLogged = true;
+    }
+}
+
+static bool shouldBlockStartupScreenMouse() noexcept {
+    const ClickGui& clickGui = ClickGui::instance();
+    return clickGui.isVisible() &&
+           runtimeViews->info.startupState() !=
+               Strokora::Game::RuntimeState::Ready;
+}
+
+static bool isOverlayUnderCursor(
+        Strokora::Game::OverlayKind kind,
+        HWND window) {
+    if (!isGameWindowForeground() || !window ||
+        !runtimeViews->window.isOverlayActive(kind)) {
+        return false;
+    }
+    POINT cursor{};
+    return GetCursorPos(&cursor) &&
+           ScreenToClient(window, &cursor) &&
+           runtimeViews->window.isOverlayHit(
+               kind,
+               static_cast<float>(cursor.x),
+               static_cast<float>(cursor.y));
+}
+
+static bool shouldBlockAnyOverlayRegion(HWND window) {
+    using Strokora::Game::OverlayKind;
+    const OverlayKind interaction =
+        overlayMouseInteraction.load(std::memory_order_relaxed);
+    return Strokora::Platform::Windows::shouldBlockOverlayPointer(
+               false,
+               false,
+               isOverlayUnderCursor(OverlayKind::Immersive, window),
+               interaction == OverlayKind::Immersive) ||
+           Strokora::Platform::Windows::shouldBlockOverlayPointer(
+               true,
+               isLayerDrawingThrough.load(std::memory_order_acquire),
+               isOverlayUnderCursor(OverlayKind::Layers, window),
+               interaction == OverlayKind::Layers);
+}
+
+static void resetOverlayInteraction() noexcept {
+    overlayMouseInteraction.store(
+        Strokora::Game::OverlayKind::None,
+        std::memory_order_relaxed);
+}
+
+static bool finalizeRuntimeOnWindowThread() {
+    if (!windowShutdown.tryBeginOnWindowThread())
+        return windowShutdown.isComplete();
+
+    Strokora::Platform::Windows::Hooks::beginShutdown();
+    Strokora::Platform::Windows::Hooks::waitForRuntimeHooksToDrain();
+
+    resetImGuiWindowInputOnWindowThread(gameWindow);
+    resetOverlayInteraction();
+    isLayerDrawingThrough.store(false, std::memory_order_release);
+    setGameMouseBlocked(false);
+    if (runtimeViews) runtimeViews->lifecycle.disableRuntimeHooks();
+    windowShutdown.completeOnWindowThread();
+    return true;
+}
+
+static void toggleClickGui() {
+    ClickGui::instance().toggle();
+    Strokora::Platform::Windows::Hooks::requestMainThreadTick();
+}
+
+static void pollImGuiMouseButtons() {
+    if (ImGui::GetCurrentContext() == nullptr || !gameWindow)
+        return;
+
+    const bool isForeground = isGameWindowForeground();
+    const unsigned int pointerButtons =
+        uiPointerButtons.load(std::memory_order_acquire);
+    ImGuiIO& io = ImGui::GetIO();
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+        const unsigned int mask = 1u << button;
+        const bool isDown =
+            isForeground && (pointerButtons & mask) != 0;
+        io.AddMouseButtonEvent(button, isDown);
+    }
+}
+
+static void dispatchMainThreadTick(HWND window) {
+    if (!isDispatchThreadLogged) {
+        Strokora::Diagnostics::log("Main-thread dispatcher: current=%lu window=%lu",
+                      GetCurrentThreadId(),
+                      windowThreadId.load(
+                          std::memory_order_acquire));
+        isDispatchThreadLogged = true;
+    }
+    ClickGui& clickGui = ClickGui::instance();
+    const unsigned int pointerButtons =
+        uiPointerButtons.load(std::memory_order_acquire);
+    if (overlayMouseInteraction.load(std::memory_order_relaxed) !=
+            Strokora::Game::OverlayKind::None &&
+        pointerButtons == 0) {
+        resetOverlayInteraction();
+    }
+    const bool shouldBlockMouse =
+        shouldBlockStartupScreenMouse() ||
+        clickGui.isGameMouseBlocked() ||
+        shouldBlockAnyOverlayRegion(window);
+    setGameMouseBlocked(shouldBlockMouse);
+    if (runtimeViews) {
+        const bool isKeyboardCapturedByOverlay =
+            publishedWantCaptureKeyboard.load(
+                std::memory_order_acquire);
+        const bool isGameForeground =
+            isGameWindowForeground();
+        runtimeViews->window.tick(
+            isGameForeground &&
+            !clickGui.isVisible() &&
+            !isKeyboardCapturedByOverlay);
+    }
+    isTickMessagePending.store(false, std::memory_order_release);
+}
 }
 }
