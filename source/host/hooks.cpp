@@ -297,5 +297,183 @@ static LRESULT callOriginalWindowProc(
         ? CallWindowProcW(original, window, message, wordParameter, longParameter)
         : DefWindowProcW(window, message, wordParameter, longParameter);
 }
+
+static bool tryCreateRenderTarget(
+        IDXGISwapChain* candidateSwapChain,
+        ID3D11Device* candidateDevice,
+        ID3D11RenderTargetView** renderTarget) {
+    if (!candidateSwapChain || !candidateDevice || !renderTarget)
+        return false;
+
+    *renderTarget = nullptr;
+    ID3D11Texture2D* backBuffer = nullptr;
+    const HRESULT bufferResult = candidateSwapChain->GetBuffer(
+        0, IID_PPV_ARGS(&backBuffer));
+    if (FAILED(bufferResult) || !backBuffer)
+        return false;
+
+    const HRESULT viewResult = candidateDevice->CreateRenderTargetView(
+        backBuffer, nullptr, renderTarget);
+    backBuffer->Release();
+    return SUCCEEDED(viewResult) && *renderTarget != nullptr;
+}
+
+static bool createRenderTarget() {
+    ID3D11RenderTargetView* renderTarget = nullptr;
+    if (!tryCreateRenderTarget(
+            capturedSwapChain.get(), d3dDevice, &renderTarget)) {
+        return false;
+    }
+    renderTargetView = renderTarget;
+    return true;
+}
+
+static void cleanupRenderTarget() {
+    Strokora::Ui::Backdrop::reset();
+    Strokora::Ui::Composite::reset();
+    if (renderTargetView) { renderTargetView->Release(); renderTargetView = nullptr; }
+}
+
+static void releaseCapturedDevice() {
+    cleanupRenderTarget();
+    if (deviceContext) {
+        deviceContext->Release();
+        deviceContext = nullptr;
+    }
+    if (d3dDevice) {
+        d3dDevice->Release();
+        d3dDevice = nullptr;
+    }
+    capturedSwapChain.reset();
+    gameWindow = nullptr;
+    deviceCaptureState.store(
+        DeviceCaptureState::Empty,
+        std::memory_order_release);
+}
+
+static void tryCaptureDevice(IDXGISwapChain* candidateSwapChain) {
+    DeviceCaptureState expected = DeviceCaptureState::Empty;
+    if (!deviceCaptureState.compare_exchange_strong(
+            expected,
+            DeviceCaptureState::Capturing,
+            std::memory_order_acq_rel)) {
+        return;
+    }
+
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* capturedContext = nullptr;
+    ID3D11RenderTargetView* renderTarget = nullptr;
+    DXGI_SWAP_CHAIN_DESC description{};
+
+    const HRESULT deviceResult = candidateSwapChain->GetDevice(
+        IID_PPV_ARGS(&device));
+    if (SUCCEEDED(deviceResult) && device) {
+        device->GetImmediateContext(&capturedContext);
+    }
+    const HRESULT descriptionResult = candidateSwapChain->GetDesc(
+        &description);
+    const bool isCaptured =
+        SUCCEEDED(deviceResult) &&
+        device != nullptr &&
+        capturedContext != nullptr &&
+        SUCCEEDED(descriptionResult) &&
+        description.OutputWindow != nullptr &&
+        tryCreateRenderTarget(
+            candidateSwapChain, device, &renderTarget);
+
+    if (!isCaptured) {
+        if (renderTarget)
+            renderTarget->Release();
+        if (capturedContext)
+            capturedContext->Release();
+        if (device)
+            device->Release();
+        deviceCaptureState.store(
+            DeviceCaptureState::Empty,
+            std::memory_order_release);
+        return;
+    }
+
+    capturedSwapChain.acquire(candidateSwapChain);
+    d3dDevice = device;
+    deviceContext = capturedContext;
+    gameWindow = description.OutputWindow;
+    renderTargetView = renderTarget;
+    deviceCaptureState.store(
+        DeviceCaptureState::Ready,
+        std::memory_order_release);
+}
+
+static bool tryRebindCapturedSwapChain(
+        IDXGISwapChain* candidateSwapChain) {
+    if (!candidateSwapChain)
+        return false;
+    if (candidateSwapChain == capturedSwapChain.get()) {
+        return renderTargetView != nullptr || createRenderTarget();
+    }
+
+    DXGI_SWAP_CHAIN_DESC description{};
+    ID3D11Device* candidateDeviceRaw = nullptr;
+    if (FAILED(candidateSwapChain->GetDesc(&description)) ||
+        description.OutputWindow == nullptr ||
+        FAILED(candidateSwapChain->GetDevice(
+            IID_PPV_ARGS(&candidateDeviceRaw)))) {
+        if (candidateDeviceRaw)
+            candidateDeviceRaw->Release();
+        return false;
+    }
+    UniqueComPtr<ID3D11Device> candidateDevice(candidateDeviceRaw);
+    const D3dCaptureAction action = chooseD3dCaptureAction(
+        false,
+        description.OutputWindow == gameWindow,
+        candidateDevice.get() == d3dDevice,
+        isReadyToRender.load(std::memory_order_acquire) &&
+            !isInSetup.load(std::memory_order_acquire));
+    if (action == D3dCaptureAction::Ignore)
+        return false;
+
+    UniqueComPtr<ID3D11DeviceContext> candidateContext;
+    if (action == D3dCaptureAction::ReinitializeDevice) {
+        candidateDevice->GetImmediateContext(candidateContext.put());
+        if (!candidateContext)
+            return false;
+    }
+
+    ID3D11RenderTargetView* replacementRenderTarget = nullptr;
+    if (!tryCreateRenderTarget(
+            candidateSwapChain,
+            candidateDevice.get(),
+            &replacementRenderTarget)) {
+        return false;
+    }
+
+    if (action == D3dCaptureAction::ReinitializeDevice) {
+        ImGui_ImplDX11_Shutdown();
+        if (!ImGui_ImplDX11_Init(
+                candidateDevice.get(), candidateContext.get())) {
+            replacementRenderTarget->Release();
+            Strokora::Platform::Windows::Hooks::beginShutdown();
+            return false;
+        }
+
+        cleanupRenderTarget();
+        capturedSwapChain.acquire(candidateSwapChain);
+        if (deviceContext)
+            deviceContext->Release();
+        if (d3dDevice)
+            d3dDevice->Release();
+        deviceContext = candidateContext.release();
+        d3dDevice = candidateDevice.release();
+        renderTargetView = replacementRenderTarget;
+        Strokora::Diagnostics::log(
+            "D3D11 device generation changed; render resources rebound");
+        return true;
+    }
+
+    cleanupRenderTarget();
+    renderTargetView = replacementRenderTarget;
+    capturedSwapChain.acquire(candidateSwapChain);
+    return true;
+}
 }
 }
