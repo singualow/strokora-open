@@ -609,5 +609,233 @@ static void dispatchMainThreadTick(HWND window) {
     }
     isTickMessagePending.store(false, std::memory_order_release);
 }
+
+static bool isKeyboardMessage(UINT message) {
+    return message == WM_KEYDOWN || message == WM_KEYUP ||
+           message == WM_SYSKEYDOWN || message == WM_SYSKEYUP;
+}
+
+enum ImGuiKeyStateMask : std::uint16_t {
+    ImGuiKeyStateCtrl = 1u << 0,
+    ImGuiKeyStateShift = 1u << 1,
+    ImGuiKeyStateAlt = 1u << 2,
+    ImGuiKeyStateSuper = 1u << 3,
+    ImGuiKeyStateLeftShift = 1u << 4,
+    ImGuiKeyStateRightShift = 1u << 5,
+    ImGuiKeyStateLeftCtrl = 1u << 6,
+    ImGuiKeyStateRightCtrl = 1u << 7,
+    ImGuiKeyStateLeftAlt = 1u << 8,
+    ImGuiKeyStateRightAlt = 1u << 9,
+};
+
+static bool isVirtualKeyDown(int key) noexcept {
+    return (GetKeyState(key) & 0x8000) != 0;
+}
+
+static bool isPhysicalShortcutDown(
+    Strokora::Game::ShortcutBinding binding) noexcept {
+    using namespace Strokora::Game;
+    ShortcutModifier active = ShortcutModifier::None;
+    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0)
+        active = active | ShortcutModifier::Control;
+    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)
+        active = active | ShortcutModifier::Shift;
+    if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)
+        active = active | ShortcutModifier::Alt;
+    return binding.key > 0 && binding.key < 256 &&
+        (GetAsyncKeyState(binding.key) & 0x8000) != 0 &&
+        active == Capabilities::shortcutEffectiveModifiers(binding);
+}
+
+static std::uint16_t captureImGuiKeyState() noexcept {
+    std::uint16_t state = 0;
+    const auto add = [&state](bool isDown, ImGuiKeyStateMask mask) {
+        if (isDown)
+            state |= static_cast<std::uint16_t>(mask);
+    };
+    add(isVirtualKeyDown(VK_CONTROL), ImGuiKeyStateCtrl);
+    add(isVirtualKeyDown(VK_SHIFT), ImGuiKeyStateShift);
+    add(isVirtualKeyDown(VK_MENU), ImGuiKeyStateAlt);
+    add(isVirtualKeyDown(VK_LWIN) || isVirtualKeyDown(VK_RWIN),
+        ImGuiKeyStateSuper);
+    add(isVirtualKeyDown(VK_LSHIFT), ImGuiKeyStateLeftShift);
+    add(isVirtualKeyDown(VK_RSHIFT), ImGuiKeyStateRightShift);
+    add(isVirtualKeyDown(VK_LCONTROL), ImGuiKeyStateLeftCtrl);
+    add(isVirtualKeyDown(VK_RCONTROL), ImGuiKeyStateRightCtrl);
+    add(isVirtualKeyDown(VK_LMENU), ImGuiKeyStateLeftAlt);
+    add(isVirtualKeyDown(VK_RMENU), ImGuiKeyStateRightAlt);
+    return state;
+}
+
+static int mouseButtonFromWindowMessage(
+        UINT message,
+        WPARAM wordParameter) noexcept {
+    switch (message) {
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+        return 0;
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+        return 1;
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MBUTTONDBLCLK:
+        return 2;
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+    case WM_XBUTTONDBLCLK:
+        return GET_XBUTTON_WPARAM(wordParameter) == XBUTTON1 ? 3 : 4;
+    default:
+        return -1;
+    }
+}
+
+static bool isMouseButtonDownMessage(UINT message) noexcept {
+    return message == WM_LBUTTONDOWN ||
+           message == WM_LBUTTONDBLCLK ||
+           message == WM_RBUTTONDOWN ||
+           message == WM_RBUTTONDBLCLK ||
+           message == WM_MBUTTONDOWN ||
+           message == WM_MBUTTONDBLCLK ||
+           message == WM_XBUTTONDOWN ||
+           message == WM_XBUTTONDBLCLK;
+}
+
+static bool isMouseButtonUpMessage(UINT message) noexcept {
+    return message == WM_LBUTTONUP ||
+           message == WM_RBUTTONUP ||
+           message == WM_MBUTTONUP ||
+           message == WM_XBUTTONUP;
+}
+
+static void updateUiPointerState(
+        UINT message,
+        WPARAM wordParameter) noexcept {
+    const int button = mouseButtonFromWindowMessage(
+        message, wordParameter);
+    if (button < 0)
+        return;
+
+    const unsigned int mask = 1u << button;
+    if (isMouseButtonDownMessage(message)) {
+        uiPointerButtons.fetch_or(mask, std::memory_order_acq_rel);
+    } else if (isMouseButtonUpMessage(message)) {
+        const unsigned int previous = uiPointerButtons.fetch_and(
+            ~mask, std::memory_order_acq_rel);
+        if (button == ImGuiMouseButton_Right &&
+            (previous & mask) != 0 &&
+            isGameWindowForeground()) {
+            uiRightButtonReleased.store(true, std::memory_order_release);
+        }
+    }
+}
+
+static bool readRawMouseInput(
+        LPARAM longParameter,
+        RAWMOUSE& mouse) noexcept {
+    RAWINPUT input{};
+    UINT size = sizeof(input);
+    const UINT bytesRead = GetRawInputData(
+        reinterpret_cast<HRAWINPUT>(longParameter),
+        RID_INPUT,
+        &input,
+        &size,
+        sizeof(RAWINPUTHEADER));
+    if (bytesRead == static_cast<UINT>(-1) ||
+        bytesRead < sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE) ||
+        input.header.dwType != RIM_TYPEMOUSE) {
+        return false;
+    }
+    mouse = input.data.mouse;
+    return true;
+}
+
+static void resetImGuiWindowInputOnWindowThread(HWND window) noexcept {
+    if (imguiTrackedMouseWindow) {
+        TRACKMOUSEEVENT cancel{
+            sizeof(cancel), TME_CANCEL, imguiTrackedMouseWindow, 0};
+        TrackMouseEvent(&cancel);
+    }
+    imguiTrackedMouseWindow = nullptr;
+    imguiTrackedMouseArea = 0;
+    if (imguiCapturedMouseButtons != 0 && GetCapture() == window)
+        ReleaseCapture();
+    imguiCapturedMouseButtons = 0;
+    uiPointerButtons.store(0, std::memory_order_release);
+    uiRightButtonReleased.store(false, std::memory_order_release);
+    isLayerDrawingThrough.store(false, std::memory_order_release);
+}
+
+static bool prepareImGuiWindowMessage(
+        HWND window,
+        UINT message,
+        WPARAM wordParameter) noexcept {
+    if (message == WM_MOUSEMOVE || message == WM_NCMOUSEMOVE) {
+        const int area = message == WM_MOUSEMOVE ? 1 : 2;
+        if (imguiTrackedMouseWindow != window ||
+            imguiTrackedMouseArea != area) {
+            if (imguiTrackedMouseWindow) {
+                TRACKMOUSEEVENT cancel{
+                    sizeof(cancel), TME_CANCEL,
+                    imguiTrackedMouseWindow, 0};
+                TrackMouseEvent(&cancel);
+            }
+            TRACKMOUSEEVENT track{
+                sizeof(track),
+                static_cast<DWORD>(
+                    area == 2 ? TME_LEAVE | TME_NONCLIENT : TME_LEAVE),
+                window,
+                0};
+            TrackMouseEvent(&track);
+            imguiTrackedMouseWindow = window;
+            imguiTrackedMouseArea = area;
+        }
+        return true;
+    }
+
+    if (message == WM_MOUSELEAVE || message == WM_NCMOUSELEAVE) {
+        const int area = message == WM_MOUSELEAVE ? 1 : 2;
+        if (imguiTrackedMouseWindow != window ||
+            imguiTrackedMouseArea != area) {
+            return false;
+        }
+        imguiTrackedMouseWindow = nullptr;
+        imguiTrackedMouseArea = 0;
+        return true;
+    }
+
+    const int button = mouseButtonFromWindowMessage(
+        message, wordParameter);
+    if (button >= 0) {
+        const unsigned int mask = 1u << button;
+        if (isMouseButtonDownMessage(message)) {
+            const HWND capturedWindow = GetCapture();
+            if (imguiCapturedMouseButtons != 0 &&
+                capturedWindow != window) {
+                imguiCapturedMouseButtons = 0;
+            }
+            if (imguiCapturedMouseButtons == 0 &&
+                capturedWindow == nullptr) {
+                SetCapture(window);
+            }
+            imguiCapturedMouseButtons |= mask;
+        } else {
+            imguiCapturedMouseButtons &= ~mask;
+            if (imguiCapturedMouseButtons == 0 &&
+                GetCapture() == window) {
+                ReleaseCapture();
+            }
+        }
+        return true;
+    }
+
+    if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE) {
+        imguiCapturedMouseButtons = 0;
+        return false;
+    }
+    return true;
+}
 }
 }
