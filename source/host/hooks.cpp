@@ -1289,5 +1289,216 @@ static bool tryHandleOverlayMessage(
         return false;
     }
 }
+
+static LRESULT hookWindowProcImpl(
+        HWND window,
+        UINT message,
+        WPARAM wordParameter,
+        LPARAM longParameter) {
+    if (message == ConWindowMessageStrokoraRuntimeShutdown) {
+        return finalizeRuntimeOnWindowThread() ? 1 : 0;
+    }
+
+    WindowProcScope windowProcScope;
+    if (!windowProcScope.isEntered()) {
+        return callOriginalWindowProc(
+            window, message, wordParameter, longParameter);
+    }
+
+    const bool isEndingSession =
+        message == WM_ENDSESSION && wordParameter != FALSE;
+    if (message == WM_CLOSE || message == WM_DESTROY ||
+        message == WM_NCDESTROY || isEndingSession) {
+        finalizeRuntimeOnWindowThread();
+    }
+    if (Strokora::Platform::Windows::Hooks::isShuttingDown()) {
+        return callOriginalWindowProc(
+            window, message, wordParameter, longParameter);
+    }
+
+    using namespace Strokora::Game;
+    updateUiPointerState(message, wordParameter);
+    RAWMOUSE rawMouse{};
+    const bool hasRawMouseInput =
+        message == WM_INPUT &&
+        readRawMouseInput(longParameter, rawMouse);
+    runtimeViews->window.publishInputMessage(
+        static_cast<std::uint32_t>(message),
+        static_cast<std::uintptr_t>(wordParameter),
+        static_cast<std::intptr_t>(longParameter));
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS ||
+        message == WM_ACTIVATEAPP) {
+        focusGeneration.fetch_add(1, std::memory_order_acq_rel);
+    }
+    if (message == WM_KILLFOCUS ||
+        (message == WM_ACTIVATEAPP && wordParameter == FALSE)) {
+        resetOverlayInteraction();
+        uiPointerButtons.store(0, std::memory_order_release);
+        uiRightButtonReleased.store(
+            false, std::memory_order_release);
+        isLayerDrawingThrough.store(false, std::memory_order_release);
+        setGameMouseBlocked(false);
+    }
+    beginLayerDrawingThroughIfAvailable(window, message);
+    const bool shouldPassLayerDrawingThrough =
+        isLayerDrawingThrough.load(std::memory_order_acquire) &&
+        (Strokora::Platform::Windows::
+             isMouseCompatibilityInputMessage(message) ||
+         message == WM_INPUT);
+    if (shouldPassLayerDrawingThrough) {
+        const LRESULT result = callOriginalWindowProc(
+            window, message, wordParameter, longParameter);
+        if (isPrimaryPointerUpMessage(message)) {
+            isLayerDrawingThrough.store(
+                false, std::memory_order_release);
+            setGameMouseBlocked(
+                ClickGui::instance().isGameMouseBlocked() ||
+                shouldBlockAnyOverlayRegion(window));
+        }
+        return result;
+    }
+    if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE) {
+        isLayerDrawingThrough.store(false, std::memory_order_release);
+    }
+    if (message == WM_INPUT && !hasRawMouseInput) {
+        return callOriginalWindowProc(
+            window, message, wordParameter, longParameter);
+    }
+    if (message == ConWindowMessageStrokoraMainThreadTick) {
+        dispatchMainThreadTick(window);
+        return 0;
+    }
+    const bool isClickGuiVisible =
+        ClickGui::instance().isVisible();
+    using Strokora::Game::OverlayKind;
+    const bool isOverlayShown =
+        runtimeViews->window.isOverlayActive(
+            OverlayKind::Immersive) ||
+        runtimeViews->window.isOverlayActive(
+            OverlayKind::Layers);
+    const bool isOverlayInteraction =
+        overlayMouseInteraction.load(std::memory_order_relaxed) !=
+        OverlayKind::None;
+    if (isClickGuiVisible ||
+        isOverlayShown ||
+        isOverlayInteraction) {
+        const bool isTextRequestedByOverlay =
+            publishedWantTextInput.load(
+                std::memory_order_acquire);
+        const bool isKeyboardRequestedByOverlay =
+            publishedWantCaptureKeyboard.load(
+                std::memory_order_acquire);
+        const bool isKeyboardMessageType = isKeyboardMessage(message);
+        const bool isTextInputMessage = message == WM_CHAR;
+
+        const bool isMousePassthrough =
+            !isClickGuiVisible ||
+            (!shouldBlockStartupScreenMouse() &&
+             ClickGui::instance().isMousePassthrough());
+        const bool isSetCursorMessage = message == WM_SETCURSOR;
+        const bool isLayerCursorBlocked =
+            Strokora::Platform::Windows::shouldBlockOverlayPointer(
+                true,
+                isLayerDrawingThrough.load(std::memory_order_acquire),
+                isOverlayUnderCursor(OverlayKind::Layers, window),
+                overlayMouseInteraction.load(std::memory_order_relaxed) ==
+                    OverlayKind::Layers);
+        const auto cursorOwner =
+            Strokora::Platform::Windows::resolveWindowCursorOwner(
+                isClickGuiVisible,
+                isSetCursorMessage &&
+                    (isOverlayUnderCursor(
+                         OverlayKind::Immersive, window) ||
+                     isLayerCursorBlocked),
+                isOverlayInteraction);
+        const bool shouldForwardToImGui =
+            Strokora::Platform::Windows::shouldForwardMessageToImGui(
+                isSetCursorMessage, cursorOwner) &&
+            ((!isKeyboardMessageType && !isTextInputMessage) ||
+             (isKeyboardMessageType && isKeyboardRequestedByOverlay) ||
+             (isTextInputMessage && isTextRequestedByOverlay));
+        bool isHandled = false;
+        if (shouldForwardToImGui) {
+            if (isSetCursorMessage) {
+                isHandled = applyPublishedImGuiCursor(longParameter);
+            } else {
+                queueImGuiWindowMessage(
+                    window,
+                    message,
+                    wordParameter,
+                    longParameter);
+            }
+        }
+
+        if (isSetCursorMessage) {
+            if (cursorOwner ==
+                    Strokora::Platform::Windows::WindowCursorOwner::ImGui &&
+                isHandled) {
+                return 1;
+            }
+            return callOriginalWindowProc(
+                window, message, wordParameter, longParameter);
+        }
+
+        LRESULT overlayResult = 0;
+        if (tryHandleOverlayMessage(
+                OverlayKind::Immersive,
+                window,
+                message,
+                wordParameter,
+                longParameter,
+                overlayResult)) {
+            return overlayResult;
+        }
+        if (tryHandleOverlayMessage(
+                OverlayKind::Layers,
+                window,
+                message,
+                wordParameter,
+                longParameter,
+                overlayResult)) {
+            return overlayResult;
+        }
+        if (!isMousePassthrough) {
+            switch (message) {
+            case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+            case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
+            case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
+            case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+            case WM_MOUSEMOVE: case WM_INPUT:
+                return 0;
+            }
+        }
+
+        if ((isKeyboardMessageType &&
+             (isKeyboardRequestedByOverlay ||
+              Strokora::Ui::isShortcutCaptureActive())) ||
+            (isTextInputMessage && isTextRequestedByOverlay)) {
+            return 0;
+        }
+    }
+    return callOriginalWindowProc(window, message, wordParameter, longParameter);
+}
+
+static LRESULT WINAPI hookWindowProc(
+        HWND window,
+        UINT message,
+        WPARAM wordParameter,
+        LPARAM longParameter) noexcept {
+    OriginalWindowProcCallScope originalCallScope;
+    try {
+        return hookWindowProcImpl(
+            window, message, wordParameter, longParameter);
+    } catch (const std::exception& error) {
+        reportRuntimeBoundaryFailure("WndProc", error.what());
+    } catch (...) {
+        reportRuntimeBoundaryFailure("WndProc", "unknown exception");
+    }
+
+    if (originalCallScope.wasCalled())
+        return 0;
+    return callOriginalWindowProc(
+        window, message, wordParameter, longParameter);
+}
 }
 }
