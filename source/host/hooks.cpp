@@ -837,5 +837,256 @@ static bool prepareImGuiWindowMessage(
     }
     return true;
 }
+
+static bool isQueuedImGuiMessage(UINT message) noexcept {
+    switch (message) {
+    case WM_MOUSEMOVE:
+    case WM_NCMOUSEMOVE:
+    case WM_MOUSELEAVE:
+    case WM_NCMOUSELEAVE:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MBUTTONDBLCLK:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+    case WM_XBUTTONDBLCLK:
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+    case WM_KEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYDOWN:
+    case WM_SYSKEYUP:
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+    case WM_ACTIVATEAPP:
+    case WM_INPUTLANGCHANGE:
+    case WM_CHAR:
+    case WM_IME_CHAR:
+    case WM_DEVICECHANGE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool queueImGuiWindowMessage(
+        HWND window,
+        UINT message,
+        WPARAM wordParameter,
+        LPARAM longParameter) noexcept {
+    if (!prepareImGuiWindowMessage(
+            window, message, wordParameter) ||
+        !isQueuedImGuiMessage(message)) {
+        return false;
+    }
+
+    Strokora::Platform::Windows::ImGuiWindowMessage queued;
+    queued.window = window;
+    queued.message = message;
+    queued.wordParameter = wordParameter;
+    queued.longParameter = longParameter;
+    if (isKeyboardMessage(message))
+        queued.keyState = captureImGuiKeyState();
+    imguiInputQueue.push(queued);
+    return true;
+}
+
+static bool hasImGuiKeyState(
+        std::uint16_t state,
+        ImGuiKeyStateMask mask) noexcept {
+    return (state & static_cast<std::uint16_t>(mask)) != 0;
+}
+
+static void addImGuiKeyEvent(
+        ImGuiIO& io,
+        ImGuiKey key,
+        bool isDown,
+        int nativeKey,
+        int scanCode) {
+    io.AddKeyEvent(key, isDown);
+    io.SetKeyEventNativeData(key, nativeKey, scanCode);
+}
+
+static void processQueuedImGuiKey(
+        ImGuiIO& io,
+        const Strokora::Platform::Windows::ImGuiWindowMessage& message) {
+    const bool isDown =
+        message.message == WM_KEYDOWN ||
+        message.message == WM_SYSKEYDOWN;
+    io.AddKeyEvent(
+        ImGuiMod_Ctrl,
+        hasImGuiKeyState(message.keyState, ImGuiKeyStateCtrl));
+    io.AddKeyEvent(
+        ImGuiMod_Shift,
+        hasImGuiKeyState(message.keyState, ImGuiKeyStateShift));
+    io.AddKeyEvent(
+        ImGuiMod_Alt,
+        hasImGuiKeyState(message.keyState, ImGuiKeyStateAlt));
+    io.AddKeyEvent(
+        ImGuiMod_Super,
+        hasImGuiKeyState(message.keyState, ImGuiKeyStateSuper));
+
+    if (message.wordParameter >= 256)
+        return;
+    const ImGuiKey key = ImGui_ImplWin32_KeyEventToImGuiKey(
+        message.wordParameter, message.longParameter);
+    const int nativeKey = static_cast<int>(message.wordParameter);
+    const int scanCode = static_cast<int>(
+        LOBYTE(HIWORD(message.longParameter)));
+    if (key == ImGuiKey_PrintScreen && !isDown) {
+        addImGuiKeyEvent(
+            io, key, true, nativeKey, scanCode);
+    }
+    if (key != ImGuiKey_None) {
+        addImGuiKeyEvent(
+            io, key, isDown, nativeKey, scanCode);
+    }
+
+    const auto addSide = [&](
+            ImGuiKey sideKey,
+            int virtualKey,
+            ImGuiKeyStateMask stateMask) {
+        if (hasImGuiKeyState(message.keyState, stateMask) == isDown) {
+            addImGuiKeyEvent(
+                io, sideKey, isDown, virtualKey, scanCode);
+        }
+    };
+    if (nativeKey == VK_SHIFT) {
+        addSide(
+            ImGuiKey_LeftShift, VK_LSHIFT,
+            ImGuiKeyStateLeftShift);
+        addSide(
+            ImGuiKey_RightShift, VK_RSHIFT,
+            ImGuiKeyStateRightShift);
+    } else if (nativeKey == VK_CONTROL) {
+        addSide(
+            ImGuiKey_LeftCtrl, VK_LCONTROL,
+            ImGuiKeyStateLeftCtrl);
+        addSide(
+            ImGuiKey_RightCtrl, VK_RCONTROL,
+            ImGuiKeyStateRightCtrl);
+    } else if (nativeKey == VK_MENU) {
+        addSide(
+            ImGuiKey_LeftAlt, VK_LMENU,
+            ImGuiKeyStateLeftAlt);
+        addSide(
+            ImGuiKey_RightAlt, VK_RMENU,
+            ImGuiKeyStateRightAlt);
+    }
+}
+
+static void processQueuedImGuiMessage(
+        ImGuiIO& io,
+        const Strokora::Platform::Windows::ImGuiWindowMessage& message) {
+    switch (message.message) {
+    case WM_MOUSEMOVE:
+    case WM_NCMOUSEMOVE: {
+        POINT position{
+            GET_X_LPARAM(message.longParameter),
+            GET_Y_LPARAM(message.longParameter)};
+        if (message.message == WM_NCMOUSEMOVE)
+            ScreenToClient(message.window, &position);
+        io.AddMousePosEvent(
+            static_cast<float>(position.x),
+            static_cast<float>(position.y));
+        return;
+    }
+    case WM_MOUSELEAVE:
+    case WM_NCMOUSELEAVE:
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        return;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MBUTTONDBLCLK:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+    case WM_XBUTTONDBLCLK: {
+        const int button = mouseButtonFromWindowMessage(
+            message.message, message.wordParameter);
+        if (button >= 0) {
+            io.AddMouseButtonEvent(
+                button,
+                isMouseButtonDownMessage(message.message));
+        }
+        return;
+    }
+    case WM_MOUSEWHEEL:
+        io.AddMouseWheelEvent(
+            0.0f,
+            static_cast<float>(
+                GET_WHEEL_DELTA_WPARAM(message.wordParameter)) /
+                static_cast<float>(WHEEL_DELTA));
+        return;
+    case WM_MOUSEHWHEEL:
+        io.AddMouseWheelEvent(
+            -static_cast<float>(
+                GET_WHEEL_DELTA_WPARAM(message.wordParameter)) /
+                static_cast<float>(WHEEL_DELTA),
+            0.0f);
+        return;
+    case WM_KEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYDOWN:
+    case WM_SYSKEYUP:
+        processQueuedImGuiKey(io, message);
+        return;
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS: {
+        const bool isFocused = message.message == WM_SETFOCUS;
+        io.AddFocusEvent(isFocused);
+        wasImGuiForeground = isFocused;
+        isImGuiForegroundKnown = true;
+        return;
+    }
+    case WM_ACTIVATEAPP: {
+        const bool isFocused = message.wordParameter != FALSE;
+        io.AddFocusEvent(isFocused);
+        wasImGuiForeground = isFocused;
+        isImGuiForegroundKnown = true;
+        return;
+    }
+    case WM_INPUTLANGCHANGE:
+    case WM_CHAR:
+    case WM_IME_CHAR:
+    case WM_DEVICECHANGE:
+        ImGui_ImplWin32_WndProcHandler(
+            message.window,
+            message.message,
+            message.wordParameter,
+            message.longParameter);
+        return;
+    default:
+        return;
+    }
+}
+
+static void drainImGuiInputQueue() {
+    if (ImGui::GetCurrentContext() == nullptr) {
+        imguiInputQueue.reset();
+        return;
+    }
+    ImGuiIO& io = ImGui::GetIO();
+    const auto batch = imguiInputQueue.drain();
+    if (batch.didOverflow) {
+        io.ClearInputKeys();
+        io.ClearInputMouse();
+        Strokora::Diagnostics::log(
+            "ImGui input queue overflowed; input state reset");
+    }
+    for (std::size_t index = 0; index < batch.size; ++index)
+        processQueuedImGuiMessage(io, batch.messages[index]);
+}
 }
 }
