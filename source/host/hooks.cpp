@@ -1088,5 +1088,206 @@ static void drainImGuiInputQueue() {
     for (std::size_t index = 0; index < batch.size; ++index)
         processQueuedImGuiMessage(io, batch.messages[index]);
 }
+
+static void synchronizeImGuiForegroundFocus(bool isForeground) {
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    if (isImGuiForegroundKnown &&
+        wasImGuiForeground == isForeground) {
+        return;
+    }
+    ImGui::GetIO().AddFocusEvent(isForeground);
+    wasImGuiForeground = isForeground;
+    isImGuiForegroundKnown = true;
+}
+
+static void pollImGuiKeyboardModifiers() {
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImGuiIO& io = ImGui::GetIO();
+    const bool isForeground = isGameWindowForeground();
+    const auto isDown = [isForeground](int key) {
+        return isForeground &&
+               (GetAsyncKeyState(key) & 0x8000) != 0;
+    };
+    io.AddKeyEvent(ImGuiMod_Ctrl, isDown(VK_CONTROL));
+    io.AddKeyEvent(ImGuiMod_Shift, isDown(VK_SHIFT));
+    io.AddKeyEvent(ImGuiMod_Alt, isDown(VK_MENU));
+    io.AddKeyEvent(
+        ImGuiMod_Super,
+        isDown(VK_LWIN) || isDown(VK_RWIN));
+    io.AddKeyEvent(ImGuiKey_LeftShift, isDown(VK_LSHIFT));
+    io.AddKeyEvent(ImGuiKey_RightShift, isDown(VK_RSHIFT));
+    io.AddKeyEvent(ImGuiKey_LeftSuper, isDown(VK_LWIN));
+    io.AddKeyEvent(ImGuiKey_RightSuper, isDown(VK_RWIN));
+}
+
+static void clearPublishedImGuiOutputState() noexcept {
+    publishedWantCaptureKeyboard.store(
+        false, std::memory_order_release);
+    publishedWantTextInput.store(
+        false, std::memory_order_release);
+    publishedImGuiMouseCursor.store(
+        ConUnavailableImGuiMouseCursor,
+        std::memory_order_release);
+}
+
+static void publishImGuiOutputState() noexcept {
+    ImGuiContext* context = ImGui::GetCurrentContext();
+    if (!context) {
+        clearPublishedImGuiOutputState();
+        return;
+    }
+    ImGuiIO& io = ImGui::GetIO();
+    publishedWantCaptureKeyboard.store(
+        io.WantCaptureKeyboard, std::memory_order_release);
+    publishedWantTextInput.store(
+        io.WantTextInput, std::memory_order_release);
+    const int cursor =
+        (io.ConfigFlags & ImGuiConfigFlags_NoMouseCursorChange) != 0
+            ? ConUnavailableImGuiMouseCursor
+            : static_cast<int>(
+                  io.MouseDrawCursor
+                      ? ImGuiMouseCursor_None
+                      : ImGui::GetMouseCursor());
+    publishedImGuiMouseCursor.store(
+        cursor, std::memory_order_release);
+}
+
+static LPCWSTR cursorResourceForImGui(int cursor) noexcept {
+    switch (static_cast<ImGuiMouseCursor>(cursor)) {
+    case ImGuiMouseCursor_TextInput: return IDC_IBEAM;
+    case ImGuiMouseCursor_ResizeAll: return IDC_SIZEALL;
+    case ImGuiMouseCursor_ResizeEW: return IDC_SIZEWE;
+    case ImGuiMouseCursor_ResizeNS: return IDC_SIZENS;
+    case ImGuiMouseCursor_ResizeNESW: return IDC_SIZENESW;
+    case ImGuiMouseCursor_ResizeNWSE: return IDC_SIZENWSE;
+    case ImGuiMouseCursor_Hand: return IDC_HAND;
+    case ImGuiMouseCursor_Wait: return IDC_WAIT;
+    case ImGuiMouseCursor_Progress: return IDC_APPSTARTING;
+    case ImGuiMouseCursor_NotAllowed: return IDC_NO;
+    default: return IDC_ARROW;
+    }
+}
+
+static bool applyPublishedImGuiCursor(LPARAM longParameter) noexcept {
+    if (LOWORD(longParameter) != HTCLIENT)
+        return false;
+    const int cursor = publishedImGuiMouseCursor.load(
+        std::memory_order_acquire);
+    if (cursor == ConUnavailableImGuiMouseCursor)
+        return false;
+    if (cursor == static_cast<int>(ImGuiMouseCursor_None)) {
+        SetCursor(nullptr);
+    } else {
+        SetCursor(LoadCursorW(nullptr, cursorResourceForImGui(cursor)));
+    }
+    return true;
+}
+
+static bool isPrimaryPointerDownMessage(UINT message) noexcept {
+    return message == WM_LBUTTONDOWN ||
+           message == WM_LBUTTONDBLCLK;
+}
+
+static bool isPrimaryPointerUpMessage(UINT message) noexcept {
+    return message == WM_LBUTTONUP;
+}
+
+static void beginLayerDrawingThroughIfAvailable(
+        HWND window,
+        UINT message) {
+    if (!isPrimaryPointerDownMessage(message))
+        return;
+
+    using Strokora::Game::OverlayKind;
+    const bool canReachGameCanvas =
+        isGameWindowForeground() &&
+        runtimeViews->window.isOverlayActive(
+            OverlayKind::Layers) &&
+        !shouldBlockStartupScreenMouse() &&
+        !ClickGui::instance().isGameMouseBlocked() &&
+        !isOverlayUnderCursor(OverlayKind::Immersive, window) &&
+        !isOverlayUnderCursor(OverlayKind::Layers, window);
+    isLayerDrawingThrough.store(
+        canReachGameCanvas, std::memory_order_release);
+}
+
+static bool tryHandleOverlayMessage(
+        Strokora::Game::OverlayKind kind,
+        HWND window,
+        UINT message,
+        WPARAM wordParameter,
+        LPARAM longParameter,
+        LRESULT& result) {
+    const bool isUnderCursor = isOverlayUnderCursor(kind, window);
+    const bool isLayerOverlay =
+        kind == Strokora::Game::OverlayKind::Layers;
+    const bool isDrawingThrough =
+        isLayerOverlay &&
+        isLayerDrawingThrough.load(std::memory_order_acquire);
+    bool isInteraction =
+        overlayMouseInteraction.load(std::memory_order_relaxed) == kind;
+    bool isBlocked =
+        Strokora::Platform::Windows::shouldBlockOverlayPointer(
+            isLayerOverlay,
+            isDrawingThrough,
+            isUnderCursor,
+            isInteraction);
+    if (isUnderCursor && isBlocked)
+        setGameMouseBlocked(true);
+    if (isUnderCursor && isBlocked &&
+        ((message == WM_INPUT &&
+          uiPointerButtons.load(std::memory_order_acquire) != 0) ||
+         isMouseButtonDownMessage(message))) {
+        auto expected = Strokora::Game::OverlayKind::None;
+        overlayMouseInteraction.compare_exchange_strong(
+            expected,
+            kind,
+            std::memory_order_relaxed);
+        setGameMouseBlocked(true);
+    }
+
+    isInteraction =
+        overlayMouseInteraction.load(std::memory_order_relaxed) == kind;
+    isBlocked = Strokora::Platform::Windows::shouldBlockOverlayPointer(
+        isLayerOverlay,
+        isDrawingThrough,
+        isUnderCursor,
+        isInteraction);
+    if (isInteraction &&
+        (message == WM_CAPTURECHANGED ||
+         message == WM_CANCELMODE)) {
+        resetOverlayInteraction();
+    }
+    if (!isBlocked)
+        return false;
+
+    switch (message) {
+    case WM_INPUT:
+        result = DefWindowProcW(
+            window, message, wordParameter, longParameter);
+        return true;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MBUTTONDBLCLK:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+    case WM_XBUTTONDBLCLK:
+    case WM_MOUSEMOVE:
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+        result = 1;
+        return true;
+    default:
+        return false;
+    }
+}
 }
 }
