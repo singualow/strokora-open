@@ -1500,5 +1500,233 @@ static LRESULT WINAPI hookWindowProc(
     return callOriginalWindowProc(
         window, message, wordParameter, longParameter);
 }
+
+static void renderPresentFrame(IDXGISwapChain* currentSwapChain) {
+    if (capturedSwapChainResizesInFlight != 0)
+        return;
+
+    if (isProcessShuttingDown.load(std::memory_order_acquire))
+        return;
+
+    if (deviceCaptureState.load(std::memory_order_acquire) !=
+        DeviceCaptureState::Ready) {
+        tryCaptureDevice(currentSwapChain);
+    }
+
+    if (deviceCaptureState.load(std::memory_order_acquire) !=
+            DeviceCaptureState::Ready ||
+        !tryRebindCapturedSwapChain(currentSwapChain)) {
+        return;
+    }
+
+    if (!isReadyToRender.load(std::memory_order_acquire) ||
+        isInSetup.load(std::memory_order_acquire) || !deviceContext)
+        return;
+
+    const bool shouldSuppressModuleUi =
+        runtimeViews->render.shouldSuppressModuleUi();
+    ClickGui::instance().setSuppressed(shouldSuppressModuleUi);
+    const bool isGameForeground = isGameWindowForeground();
+    const unsigned int pointerButtons =
+        uiPointerButtons.load(std::memory_order_acquire);
+    bool isUiToggleReleased = false;
+    bool isRightButtonReleased = false;
+    {
+        static FocusedButtonTracker uiToggle;
+        static FocusedButtonTracker rightButton;
+        static int trackedUiToggleKey = 0;
+        const std::uint64_t currentFocusGeneration =
+            gameWindowFocusGeneration();
+        const auto uiToggleBinding =
+            runtimeViews->shortcuts.shortcut(
+                Strokora::Game::ShortcutId::ToggleUi);
+        if (trackedUiToggleKey != uiToggleBinding.key) {
+            uiToggle.reset();
+            trackedUiToggleKey = uiToggleBinding.key;
+        }
+        const bool isUiToggleDown = isGameForeground &&
+            isPhysicalShortcutDown(uiToggleBinding);
+        const bool isRightButtonDown =
+            isGameForeground &&
+            (pointerButtons & (1u << ImGuiMouseButton_Right)) != 0;
+        isUiToggleReleased = uiToggle.update(
+            isGameForeground,
+            isUiToggleDown,
+            currentFocusGeneration).isReleased;
+        const bool hasPendingRightRelease =
+            uiRightButtonReleased.exchange(
+                false, std::memory_order_acq_rel);
+        isRightButtonReleased =
+            rightButton.update(
+                isGameForeground,
+                isRightButtonDown,
+                currentFocusGeneration).isReleased ||
+            (isGameForeground && hasPendingRightRelease);
+        if (isUiToggleReleased && !shouldSuppressModuleUi &&
+            !Strokora::Ui::isShortcutCaptureActive()) {
+            toggleClickGui();
+        }
+    }
+
+    const bool isGameMouseBlockedForFrame =
+        ClickGui::instance().isGameMouseBlocked() ||
+        shouldBlockAnyOverlayRegion(gameWindow);
+    POINT cursor{};
+    const bool isCursorValid =
+        isGameForeground && gameWindow &&
+        GetCursorPos(&cursor) &&
+        ScreenToClient(gameWindow, &cursor);
+    int cursorX = 0;
+    int cursorY = 0;
+    if (isCursorValid) {
+        cursorX = cursor.x;
+        cursorY = cursor.y;
+    }
+    Strokora::Game::RenderFrame gameApiFrame;
+    gameApiFrame.isGameMouseBlocked = isGameMouseBlockedForFrame;
+    gameApiFrame.isGameForeground = isGameForeground;
+    gameApiFrame.isCursorValid = isCursorValid;
+    gameApiFrame.cursorX = cursorX;
+    gameApiFrame.cursorY = cursorY;
+    runtimeViews->render.present(
+        std::move(gameApiFrame));
+
+
+    if (ClickGui::instance().shouldRender())
+        Strokora::Ui::Backdrop::capture(d3dDevice, deviceContext, currentSwapChain);
+    else
+        Strokora::Ui::Backdrop::invalidate();
+
+    ClickGui::instance().prepareInitialDpi();
+    ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    drainImGuiInputQueue();
+    synchronizeImGuiForegroundFocus(isGameForeground);
+    pollImGuiKeyboardModifiers();
+    pollImGuiMouseButtons();
+    ImGui::NewFrame();
+    ImGuiFrameScope frameScope;
+    frameScope.begin();
+
+    ClickGui::instance().render();
+    runtimeViews->render.overlay();
+    if (isRightButtonReleased) {
+        const bool isRightClickReserved =
+            runtimeViews->rightClick.consumeRightClickToggleSuppression();
+        const bool isOverlayClickReserved =
+            shouldBlockAnyOverlayRegion(gameWindow);
+        if (!isUiToggleReleased &&
+            !shouldSuppressModuleUi &&
+            !isRightClickReserved &&
+            !isOverlayClickReserved) {
+            if (runtimeViews->rightClick.shouldToggleOnRightClick()) {
+                toggleClickGui();
+            }
+        }
+    }
+
+    ImGui::Render();
+    publishImGuiOutputState();
+    frameScope.complete();
+
+    RenderTargetRestoreScope renderTargetScope(deviceContext);
+    renderTargetScope.bind(renderTargetView);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+}
+
+static HRESULT WINAPI hookPresent(
+        IDXGISwapChain* currentSwapChain,
+        UINT syncInterval,
+        UINT flags) noexcept {
+    RuntimeHookScope runtimeScope;
+    {
+        D3dCallbackGate::Scope callbackScope(d3dCallbackGate);
+        if (!callbackScope.isPrimary()) {
+            return originalPresent
+                ? originalPresent(currentSwapChain, syncInterval, flags)
+                : DXGI_ERROR_INVALID_CALL;
+        }
+
+        try {
+            if (runtimeScope.isEntered()) {
+                renderPresentFrame(currentSwapChain);
+            }
+        } catch (const std::exception& error) {
+            reportRuntimeBoundaryFailure("Present", error.what());
+        } catch (...) {
+            reportRuntimeBoundaryFailure("Present", "unknown exception");
+        }
+    }
+
+    return originalPresent
+        ? originalPresent(currentSwapChain, syncInterval, flags)
+        : DXGI_ERROR_INVALID_CALL;
+}
+
+static HRESULT WINAPI hookResizeBuffers(IDXGISwapChain* currentSwapChain, UINT bufferCount,
+    UINT width, UINT height, DXGI_FORMAT format, UINT flags) noexcept {
+    RuntimeHookScope runtimeScope;
+    if (!runtimeScope.isEntered())
+        return originalResizeBuffers
+            ? originalResizeBuffers(
+                  currentSwapChain, bufferCount, width, height, format, flags)
+            : DXGI_ERROR_INVALID_CALL;
+
+    bool isCapturedSwapChain = false;
+    {
+        D3dCallbackGate::Scope callbackScope(d3dCallbackGate);
+        if (!callbackScope.isPrimary()) {
+            return originalResizeBuffers
+                ? originalResizeBuffers(
+                      currentSwapChain, bufferCount, width, height, format, flags)
+                : DXGI_ERROR_INVALID_CALL;
+        }
+
+        isCapturedSwapChain =
+            currentSwapChain != nullptr &&
+            currentSwapChain == capturedSwapChain.get();
+        if (isCapturedSwapChain) {
+            const bool isFirstCapturedResize =
+                capturedSwapChainResizesInFlight == 0;
+            ++capturedSwapChainResizesInFlight;
+            try {
+                if (isFirstCapturedResize)
+                    cleanupRenderTarget();
+            } catch (const std::exception& error) {
+                reportRuntimeBoundaryFailure(
+                    "ResizeBuffers cleanup", error.what());
+            } catch (...) {
+                reportRuntimeBoundaryFailure(
+                    "ResizeBuffers cleanup", "unknown exception");
+            }
+        }
+    }
+
+    const HRESULT resizeResult = originalResizeBuffers
+        ? originalResizeBuffers(
+              currentSwapChain, bufferCount, width, height, format, flags)
+        : DXGI_ERROR_INVALID_CALL;
+
+    if (isCapturedSwapChain) {
+        D3dCallbackGate::Scope callbackScope(d3dCallbackGate);
+        try {
+            if (capturedSwapChainResizesInFlight != 0)
+                --capturedSwapChainResizesInFlight;
+            if (capturedSwapChainResizesInFlight == 0 &&
+                currentSwapChain == capturedSwapChain.get() &&
+                !isProcessShuttingDown.load(std::memory_order_acquire)) {
+                createRenderTarget();
+            }
+        } catch (const std::exception& error) {
+            reportRuntimeBoundaryFailure(
+                "ResizeBuffers rebuild", error.what());
+        } catch (...) {
+            reportRuntimeBoundaryFailure(
+                "ResizeBuffers rebuild", "unknown exception");
+        }
+    }
+    return resizeResult;
+}
+
 }
 }
