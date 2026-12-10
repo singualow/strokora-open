@@ -1729,4 +1729,169 @@ static HRESULT WINAPI hookResizeBuffers(IDXGISwapChain* currentSwapChain, UINT b
 }
 
 }
+
+
+bool tryGetCapturedDevice(
+        HWND& window,
+        ID3D11Device*& device) noexcept {
+    window = nullptr;
+    device = nullptr;
+    if (deviceCaptureState.load(std::memory_order_acquire) !=
+        DeviceCaptureState::Ready) {
+        return false;
+    }
+
+    window = gameWindow;
+    device = d3dDevice;
+    return window != nullptr && device != nullptr;
+}
+
+bool isGameWindowForeground() noexcept {
+    const HWND window = gameWindow;
+    return window != nullptr && GetForegroundWindow() == window;
+}
+
+std::uint64_t gameWindowFocusGeneration() noexcept {
+    return focusGeneration.load(std::memory_order_acquire);
+}
+
+void beginSetup() {
+    imguiInputQueue.reset();
+    clearPublishedImGuiOutputState();
+    isImGuiForegroundKnown = false;
+    wasImGuiForeground = false;
+    isInSetup.store(true, std::memory_order_release);
+}
+
+void endSetup() {
+    runtimeViews->lifecycle.notifySceneStartupComplete();
+    isInSetup.store(false, std::memory_order_release);
+    isReadyToRender.store(true, std::memory_order_release);
+}
+
+void rollbackStartup() noexcept {
+    isProcessShuttingDown.store(true, std::memory_order_seq_cst);
+    isReadyToRender.store(false, std::memory_order_release);
+    isInSetup.store(true, std::memory_order_release);
+    isTickMessagePending.store(false, std::memory_order_release);
+
+    Strokora::Platform::Windows::Hooks::waitForRuntimeHooksToDrain();
+    imguiInputQueue.reset();
+    clearPublishedImGuiOutputState();
+
+    D3dCallbackGate::Scope callbackScope(d3dCallbackGate);
+    releaseCapturedDevice();
+    resetOverlayInteraction();
+}
+
+void beginShutdown() noexcept {
+    const bool isFirstShutdown = !isProcessShuttingDown.exchange(
+        true, std::memory_order_seq_cst);
+    isReadyToRender.store(false, std::memory_order_release);
+    isTickMessagePending.store(false, std::memory_order_release);
+    clearPublishedImGuiOutputState();
+    if (isFirstShutdown) {
+        try {
+            if (runtimeViews) runtimeViews->lifecycle.beginShutdown();
+        } catch (...) {
+        }
+        resetOverlayInteraction();
+    }
+}
+
+bool shutdownRuntimeOnWindowThread(DWORD timeoutMs) noexcept {
+    if (windowShutdown.isComplete()) {
+        return true;
+    }
+
+    HWND window = gameWindow;
+    const DWORD windowThread =
+        windowThreadId.load(std::memory_order_acquire);
+    if (!window || windowThread == 0 || !IsWindow(window)) {
+        while (windowShutdown.state() ==
+                   Strokora::Platform::Windows::WindowShutdownState::WindowThreadRunning &&
+               GetCurrentThreadId() != windowThread) {
+            Sleep(16);
+        }
+        return windowShutdown.isComplete();
+    }
+
+    if (GetCurrentThreadId() == windowThread)
+        return finalizeRuntimeOnWindowThread();
+
+    DWORD_PTR messageResult = 0;
+    const LRESULT delivered = SendMessageTimeoutW(
+        window,
+        ConWindowMessageStrokoraRuntimeShutdown,
+        0,
+        0,
+        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+        timeoutMs,
+        &messageResult);
+    if (delivered != 0 && messageResult != 0 &&
+        windowShutdown.isComplete()) {
+        return true;
+    }
+
+    beginShutdown();
+    bool isShutdownMessagePosted = false;
+    while (!windowShutdown.isComplete()) {
+        if (windowShutdown.state() !=
+                Strokora::Platform::Windows::WindowShutdownState::WindowThreadRunning) {
+            if (!IsWindow(window) ||
+                GetWindowThreadProcessId(window, nullptr) != windowThread) {
+                if (windowShutdown.state() !=
+                        Strokora::Platform::Windows::WindowShutdownState::WindowThreadRunning) {
+                    return windowShutdown.isComplete();
+                }
+            } else if (!isShutdownMessagePosted) {
+                isShutdownMessagePosted = PostMessageW(
+                    window, ConWindowMessageStrokoraRuntimeShutdown, 0, 0) != FALSE;
+            }
+        }
+        Sleep(16);
+    }
+    return true;
+}
+
+void releaseRuntimeResources() noexcept {
+    Strokora::Platform::Windows::Hooks::waitForRuntimeHooksToDrain();
+    imguiInputQueue.reset();
+    clearPublishedImGuiOutputState();
+    D3dCallbackGate::Scope callbackScope(d3dCallbackGate);
+    releaseCapturedDevice();
+    resetOverlayInteraction();
+}
+
+void publishProcessDetach() noexcept {
+    static_assert(
+        std::atomic<bool>::is_always_lock_free,
+        "process detach publication must remain lock-free");
+    static_assert(
+        std::atomic<int>::is_always_lock_free,
+        "cursor publication must remain lock-free");
+    isProcessShuttingDown.store(true, std::memory_order_seq_cst);
+    isReadyToRender.store(false, std::memory_order_release);
+    isTickMessagePending.store(false, std::memory_order_release);
+    clearPublishedImGuiOutputState();
+}
+
+bool isShuttingDown() {
+    return isProcessShuttingDown.load(std::memory_order_acquire);
+}
+
+void waitForRuntimeHooksToDrain() {
+    if (runtimeHookDepth == 0) {
+        while (runtimeHooksInFlight.load(
+                   std::memory_order_seq_cst) != 0) {
+            Sleep(1);
+        }
+    }
+    if (windowProcDepth == 0) {
+        while (windowProcInFlight.load(
+                   std::memory_order_seq_cst) != 0) {
+            Sleep(1);
+        }
+    }
+}
 }
