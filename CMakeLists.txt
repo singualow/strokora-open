@@ -172,3 +172,48 @@ target_compile_definitions(GuguDetours PRIVATE
     DETOUR_DEBUG=0
 )
 
+file(GLOB_RECURSE PROJECT_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/source/*.cpp")
+
+include(source/runtime/modules.cmake)
+
+include(source/runtime/boundaries.cmake)
+
+set(STROKORA_GAME_SOURCES
+    "${CMAKE_SOURCE_DIR}/source/runtime/game/shortcuts.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/game/backends.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/game/persistence.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/game/bindings/mono.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/game/undo.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/failure.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/runtime.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/manager.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/services.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/dispatch.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/input.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/ui.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/shortcuts.cpp"
+    "${CMAKE_SOURCE_DIR}/source/runtime/persistence.cpp")
+list(REMOVE_ITEM PROJECT_SOURCES
+    ${STROKORA_MODULE_SOURCES}
+    ${STROKORA_GAME_SOURCES})
+
+add_library(GuguGame STATIC EXCLUDE_FROM_ALL
+    ${STROKORA_GAME_SOURCES})
+target_include_directories(GuguGame PUBLIC
+    "${CMAKE_SOURCE_DIR}/source"
+    "${CMAKE_BINARY_DIR}/generated")
+target_include_directories(GuguGame PRIVATE
+    "${IMGUI_DIR}")
+target_compile_definitions(GuguGame PRIVATE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE)
+foreach(STROKORA_MODULE_TARGET IN LISTS STROKORA_MODULE_TARGETS)
+    target_compile_definitions(${STROKORA_MODULE_TARGET} PRIVATE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        UNICODE
+        _UNICODE)
+endforeach()
