@@ -1894,4 +1894,223 @@ void waitForRuntimeHooksToDrain() {
         }
     }
 }
+
+bool subclassWindow() noexcept {
+    if (!gameWindow)
+        return false;
+
+    const DWORD targetWindowThreadId = GetWindowThreadProcessId(
+        gameWindow, nullptr);
+    if (targetWindowThreadId == 0)
+        return false;
+
+    SetLastError(ERROR_SUCCESS);
+    const LONG_PTR current = GetWindowLongPtrW(
+        gameWindow, GWLP_WNDPROC);
+    if (current == 0)
+        return false;
+
+    originalWindowProc.store(
+        reinterpret_cast<WNDPROC>(current),
+        std::memory_order_release);
+    windowThreadId.store(
+        targetWindowThreadId, std::memory_order_release);
+
+    SetLastError(ERROR_SUCCESS);
+    const LONG_PTR previous = SetWindowLongPtrW(
+        gameWindow,
+        GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(hookWindowProc));
+    if (previous == 0) {
+        if (GetLastError() == ERROR_SUCCESS) {
+            SetWindowLongPtrW(
+                gameWindow, GWLP_WNDPROC, current);
+        }
+        originalWindowProc.store(
+            nullptr, std::memory_order_release);
+        windowThreadId.store(0, std::memory_order_release);
+        return false;
+    }
+
+    originalWindowProc.store(
+        reinterpret_cast<WNDPROC>(previous),
+        std::memory_order_release);
+    return true;
+}
+
+void requestMainThreadTick() {
+    if (Strokora::Platform::Windows::Hooks::isShuttingDown())
+        return;
+
+    HWND window = gameWindow;
+    if (!window || !originalWindowProc.load(
+            std::memory_order_acquire)) {
+        return;
+    }
+
+    bool isExpected = false;
+    if (!isTickMessagePending.compare_exchange_strong(
+            isExpected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    if (!PostMessageW(window, ConWindowMessageStrokoraMainThreadTick, 0, 0)) {
+        isTickMessagePending.store(false, std::memory_order_release);
+    }
+}
+
+bool init(Game::HookFailure& failure, RuntimeViews runtime) {
+    runtimeViews.emplace(runtime);
+    failure = {};
+    failure.scope = Game::HookFailureScope::Graphics;
+    wchar_t className[32];
+    swprintf(
+        className,
+        _countof(className),
+        L"STROKORA_%llu",
+        static_cast<unsigned long long>(GetTickCount64()));
+
+    WNDCLASSEXW windowClass = {
+        sizeof(WNDCLASSEXW), CS_CLASSDC, DefWindowProcW, 0, 0,
+        GetModuleHandleW(nullptr), nullptr, nullptr, nullptr, nullptr,
+        className, nullptr };
+    const ATOM windowClassAtom = RegisterClassExW(&windowClass);
+    if (!windowClassAtom) {
+        Strokora::Diagnostics::log("Render probe window registration failed: error=%lu", GetLastError());
+        failure.location = Game::HookFailureLocation::WindowClass;
+        failure.reason = Game::HookFailureReason::WindowClass;
+        return false;
+    }
+    RegisteredWindowClass registeredWindowClass(
+        windowClassAtom, windowClass.hInstance);
+    UniqueWindow dummyWindow(CreateWindowExW(
+        0, className, L"", WS_OVERLAPPEDWINDOW,
+        0, 0, 1, 1, nullptr, nullptr,
+        windowClass.hInstance, nullptr));
+    if (!dummyWindow) {
+        Strokora::Diagnostics::log("Render probe window creation failed: error=%lu", GetLastError());
+        failure.location = Game::HookFailureLocation::CaptureWindow;
+        failure.reason = Game::HookFailureReason::CaptureWindow;
+        return false;
+    }
+
+    DXGI_SWAP_CHAIN_DESC swapChainDescription{};
+    swapChainDescription.BufferCount = 1;
+    swapChainDescription.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    swapChainDescription.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    swapChainDescription.OutputWindow = dummyWindow.get();
+    swapChainDescription.SampleDesc.Count = 1;
+    swapChainDescription.Windowed = TRUE;
+    swapChainDescription.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
+    UniqueComPtr<IDXGISwapChain> dummySwapChain;
+    UniqueComPtr<ID3D11Device> dummyDevice;
+    UniqueComPtr<ID3D11DeviceContext> dummyContext;
+    const HRESULT deviceResult = D3D11CreateDeviceAndSwapChain(
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+        nullptr, 0, D3D11_SDK_VERSION,
+        &swapChainDescription, dummySwapChain.put(), dummyDevice.put(),
+        nullptr, dummyContext.put());
+
+    if (FAILED(deviceResult) ||
+        !dummySwapChain || !dummyDevice || !dummyContext) {
+        Strokora::Diagnostics::log("D3D11 probe device creation failed: HRESULT=0x%08lx", deviceResult);
+        failure.location = Game::HookFailureLocation::D3dDevice;
+        failure.reason = Game::HookFailureReason::D3dDevice;
+        return false;
+    }
+
+    void** vtable = *reinterpret_cast<void***>(dummySwapChain.get());
+    originalPresent = reinterpret_cast<PresentFunction>(vtable[8]);
+    originalResizeBuffers =
+        reinterpret_cast<ResizeBuffersFunction>(vtable[13]);
+    namespace DetourBackend = Strokora::Platform::Windows::Detours;
+    const std::vector<DetourBackend::Binding> bindings{
+        {reinterpret_cast<void**>(&originalPresent),
+         vtable[8],
+         reinterpret_cast<void*>(&hookPresent),
+         "IDXGISwapChain::Present"},
+        {reinterpret_cast<void**>(&originalResizeBuffers),
+         vtable[13],
+         reinterpret_cast<void*>(&hookResizeBuffers),
+         "IDXGISwapChain::ResizeBuffers"},
+    };
+    const DetourBackend::AttachResult attach =
+        DetourBackend::attachBatch(bindings);
+    const bool isHookSetReady =
+        attach.isSuccess && originalPresent != nullptr &&
+        originalResizeBuffers != nullptr;
+    if (!isHookSetReady) {
+        originalPresent = nullptr;
+        originalResizeBuffers = nullptr;
+        failure = DetourBackend::summarizeFailure(attach, Game::HookFailureScope::Graphics);
+        std::size_t failed = attach.failedBinding;
+        const auto count = (std::min)(static_cast<std::size_t>(attach.failureCount),
+            attach.failureHistory.size());
+        if (failed >= bindings.size() && count)
+            failed = attach.failureHistory[count - 1].failedBinding;
+        if (failed < bindings.size()) {
+            failure.location = failed == 0 ? Game::HookFailureLocation::Present
+                : Game::HookFailureLocation::ResizeBuffers;
+        }
+        if (attach.isSuccess)
+            failure.reason = Game::HookFailureReason::OriginalUnavailable;
+    }
+
+    try {
+        const std::size_t failureCount = (std::min)(
+            static_cast<std::size_t>(attach.failureCount),
+            attach.failureHistory.size());
+        for (std::size_t failureIndex = 0;
+             failureIndex < failureCount;
+             ++failureIndex) {
+            const DetourBackend::AttemptFailure& attempt =
+                attach.failureHistory[failureIndex];
+            const char* failedLabel = "none";
+            if (attempt.failedBinding < bindings.size() &&
+                bindings[attempt.failedBinding].label) {
+                failedLabel = bindings[attempt.failedBinding].label;
+            }
+            const std::string diagnostic =
+                DetourBackend::describeAttemptFailure(attempt);
+            Strokora::Diagnostics::log(
+                "DXGI detour attempt failed: %s, binding=%s",
+                diagnostic.c_str(),
+                failedLabel);
+        }
+
+        if (!isHookSetReady) {
+            const std::string error =
+                DetourBackend::describeError(attach.errorCode);
+            const char* failedLabel = "none";
+            if (attach.failedBinding < bindings.size() &&
+                bindings[attach.failedBinding].label) {
+                failedLabel = bindings[attach.failedBinding].label;
+            }
+            Strokora::Diagnostics::log(
+                "DXGI detour transaction failed: phase=%s, error=%ld (%s), "
+                "attempt=%u, binding=%s, threads=%u/%u, skipped=%u",
+                DetourBackend::phaseName(attach.phase),
+                static_cast<long>(attach.errorCode),
+                error.c_str(),
+                attach.attempts,
+                failedLabel,
+                attach.threadsEnlisted,
+                attach.threadsEnumerated,
+                attach.threadsSkipped);
+        } else {
+            Strokora::Diagnostics::log(
+                "DXGI detour transaction committed: attempt=%u, "
+                "threads=%u/%u, skipped=%u",
+                attach.attempts,
+                attach.threadsEnlisted,
+                attach.threadsEnumerated,
+                attach.threadsSkipped);
+        }
+    } catch (...) {
+    }
+
+    return isHookSetReady;
+}
+
 }
