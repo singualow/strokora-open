@@ -217,3 +217,11 @@ foreach(STROKORA_MODULE_TARGET IN LISTS STROKORA_MODULE_TARGETS)
         UNICODE
         _UNICODE)
 endforeach()
+
+list(FILTER PROJECT_SOURCES EXCLUDE REGEX "/launcher/")
+add_library(GuguPluginDll MODULE ${PROJECT_SOURCES} ${STROKORA_MODULE_CATALOG_CPP} ${IMGUI_SOURCES} "${CMAKE_BINARY_DIR}/game_bridge.rc" ${STROKORA_ICON_RC})
+add_dependencies(GuguPluginDll GuguGameBridge)
+set_source_files_properties("${CMAKE_BINARY_DIR}/game_bridge.rc" PROPERTIES OBJECT_DEPENDS "${STROKORA_GAME_BRIDGE_DLL}")
+set_target_properties(GuguPluginDll PROPERTIES OUTPUT_NAME "Strokora")
+target_include_directories(GuguPluginDll PRIVATE source ${CMAKE_BINARY_DIR}/generated ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+target_link_libraries(GuguPluginDll PRIVATE GuguGame ${STROKORA_MODULE_TARGETS} GuguDetours d3d11 d3dcompiler windowscodecs user32 gdi32 shell32 ole32 uuid bcrypt)
