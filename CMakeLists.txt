@@ -225,3 +225,24 @@ set_source_files_properties("${CMAKE_BINARY_DIR}/game_bridge.rc" PROPERTIES OBJE
 set_target_properties(GuguPluginDll PROPERTIES OUTPUT_NAME "Strokora")
 target_include_directories(GuguPluginDll PRIVATE source ${CMAKE_BINARY_DIR}/generated ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 target_link_libraries(GuguPluginDll PRIVATE GuguGame ${STROKORA_MODULE_TARGETS} GuguDetours d3d11 d3dcompiler windowscodecs user32 gdi32 shell32 ole32 uuid bcrypt)
+set(STROKORA_LAUNCHER_PAYLOAD_RC
+    "${CMAKE_BINARY_DIR}/launcher_payload.rc")
+add_custom_command(
+    OUTPUT "${STROKORA_LAUNCHER_PAYLOAD_RC}"
+    COMMAND ${CMAKE_COMMAND}
+        "-DINPUT_DLL=$<TARGET_FILE:GuguPluginDll>"
+        "-DOUTPUT_RC=${STROKORA_LAUNCHER_PAYLOAD_RC}"
+        "-DICON_FILE=${STROKORA_LAUNCHER_ICON}"
+        -P "${CMAKE_SOURCE_DIR}/source/launcher/payload.cmake"
+    DEPENDS
+        GuguPluginDll
+        "${CMAKE_SOURCE_DIR}/source/launcher/payload.cmake"
+        "${CMAKE_SOURCE_DIR}/source/resources/resources.h"
+        "${STROKORA_LAUNCHER_ICON}"
+    VERBATIM
+    COMMENT "Embedding plugin DLL into launcher"
+)
+add_executable(GuguLauncher WIN32 source/launcher/main.cpp source/launcher/home.cpp source/launcher/process.cpp source/host/hash.cpp ${STROKORA_LAUNCHER_PAYLOAD_RC})
+set_target_properties(GuguLauncher PROPERTIES OUTPUT_NAME "Strokora-Launcher")
+target_include_directories(GuguLauncher PRIVATE source)
+target_link_libraries(GuguLauncher PRIVATE shell32 ole32 user32 bcrypt)
