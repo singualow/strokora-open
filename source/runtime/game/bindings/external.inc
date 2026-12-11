@@ -1,0 +1,6 @@
+STROKORA_EXTERNAL_METHOD(PolylineCount, "ShapesRuntime", "Shapes.Polyline", "get_Count", "System.Int32", false)
+STROKORA_EXTERNAL_METHOD(PolylineThickness, "ShapesRuntime", "Shapes.Polyline", "SetPointThickness", "System.Void", false, "System.Int32", "System.Single")
+STROKORA_EXTERNAL_METHOD(CurrentMouse, "Unity.InputSystem", "UnityEngine.InputSystem.Mouse", "get_current", "UnityEngine.InputSystem.Mouse", true)
+STROKORA_EXTERNAL_METHOD(EnableDevice, "Unity.InputSystem", "UnityEngine.InputSystem.InputSystem", "EnableDevice", "System.Void", true, "UnityEngine.InputSystem.InputDevice")
+STROKORA_EXTERNAL_METHOD(DisableDevice, "Unity.InputSystem", "UnityEngine.InputSystem.InputSystem", "DisableDevice", "System.Void", true, "UnityEngine.InputSystem.InputDevice", "System.Boolean")
+STROKORA_EXTERNAL_METHOD(ResetDevice, "Unity.InputSystem", "UnityEngine.InputSystem.InputSystem", "ResetDevice", "System.Void", true, "UnityEngine.InputSystem.InputDevice", "System.Boolean")

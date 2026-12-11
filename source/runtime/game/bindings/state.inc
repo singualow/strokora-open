@@ -1,0 +1,7 @@
+STROKORA_STATE_FIELD(LobbyInstance, Common, "LobbyManager", "Instance", "LobbyManager", true)
+STROKORA_STATE_FIELD(ChainInstance, Chain, "ChainRoundManager", "Instance", "ChainRoundManager", true)
+STROKORA_STATE_FIELD(ChainPhase, Chain, "ChainModeMessages/ChainModeState", "RoundPhase", "ChainModeRoundPhase", false)
+STROKORA_STATE_FIELD(SyncPhase, Guessing, "SyncModeMessages/SyncModeState", "RoundPhase", "SyncModeRoundPhase", false)
+STROKORA_STATE_FIELD(MlPhase, Phase, "MLModeMessages/MLModeState", "RoundPhase", "MLModeRoundPhase", false)
+STROKORA_STATE_FIELD(ComicPhase, Phase, "ComicModeMessages/ComicModeState", "RoundPhase", "ComicModeRoundPhase", false)
+STROKORA_STATE_FIELD(ComicInstance, Chain, "ComicRoundManager", "Instance", "ComicRoundManager", true)
