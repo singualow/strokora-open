@@ -206,7 +206,7 @@ namespace Strokora.GameBridge
                     if (!enabled || module.HasSubmitted || GamePause.Paused ||
                         !module.GetWorldCoordsIfOverDrawSurface(out Vector2 nativePoint) ||
                         !DrawModule.IsDirectlyOverDrawSurface() || !IsCentralFillPoint(module, nativePoint) ||
-                        !SelectiveFillableLine.AnyActive) return false;
+                        (!GlobalVars.IsMobile && !SelectiveFillableLine.AnyShapeUnderPointer(out _))) return false;
                     if ((FillDebouncer.GetValue(module) as Debounce)?.CheckAllowed() == true)
                         TryCreateOptimizedFill(module, nativePoint, true, gapTolerance);
                     return true;
@@ -357,7 +357,7 @@ namespace Strokora.GameBridge
                     shape.transform.localPosition = new Vector3(position.x, position.y,
                         position.z - module.SortOrder.StrokeCount(false) * 0.01f);
                     if (!request.IsCurrent) return;
-                    shape.LineFillable.AssignOriginalColor();
+                    shape.LineFillable.SetOriginalLineColor(request.Color);
                     published = true;
                     module.OnFinishDrawingCurrent(shape);
                     if (!context.IsCurrent(true)) throw new InvalidOperationException("Fill owner changed during native publication.");
