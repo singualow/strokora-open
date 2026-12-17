@@ -20,6 +20,7 @@ namespace Strokora.GameBridge
         private static WeakReference<Slider> _slider;
         private static bool _isConfigured;
         private static bool _isExtended;
+        internal static bool Extended => _isExtended;
         private static float _nextIncreaseRepeatTime;
         private static float _nextDecreaseRepeatTime;
 
