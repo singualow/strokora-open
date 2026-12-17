@@ -24,6 +24,8 @@ std::unique_ptr<ImTextureData> sourceTexture;
 std::array<std::unique_ptr<ImTextureData>, ConMaximumCachedSizes> sizedTextures;
 std::array<bool, ConMaximumDisplaySize + 1> sizeAttempted{};
 bool attempted = false;
+std::unique_ptr<ImTextureData> brushTexture;
+bool brushAttempted = false;
 
 struct ImagingFactory {
     HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -164,7 +166,39 @@ void draw(ImDrawList& list, ImVec2 center, float size) {
         {0, 0}, {1, 1}, ImGui::GetColorU32(ImVec4{1, 1, 1, 1}));
 }
 
+bool drawBrush(ImDrawList& list, int index, ImVec2 center, float size) {
+    constexpr int ConAtlasWidth = 384, ConAtlasHeight = 640;
+
+    constexpr float ConCenters[][2] = {{67,68.5f},{67.5f,69},{63,68},{70,65},{65,64},
+        {61.5f,64.5f},{63.5f,64},{59.5f,66},{61,63.5f},{64,64},{64,64},{64,64},{64,64}};
+    if (index < 0 || index >= static_cast<int>(std::size(ConCenters)) || size < 1) return false;
+    if (!brushAttempted) {
+        brushAttempted = true;
+        HMODULE module = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&drawBrush), &module)) {
+            const auto image = FindResourceW(module, MAKEINTRESOURCEW(STROKORA_RESOURCE_BRUSHES), RT_RCDATA);
+            const auto data = image ? LoadResource(module, image) : nullptr;
+            const auto* bytes = data ? static_cast<const char*>(LockResource(data)) : nullptr;
+            if (bytes) brushTexture = readTexture({bytes, SizeofResource(module, image)}, 0);
+            if (brushTexture && (brushTexture->Width != ConAtlasWidth || brushTexture->Height != ConAtlasHeight))
+                brushTexture.reset();
+            if (brushTexture) ImGui::RegisterUserTexture(brushTexture.get());
+        }
+    }
+    if (!brushTexture) return false;
+    const float x = 128 * (index % 3) + ConCenters[index][0];
+    const float y = 128 * (index / 3) + ConCenters[index][1];
+    const ImVec2 p{std::round(center.x - size * .5f), std::round(center.y - size * .5f)};
+    list.AddImage(brushTexture->GetTexRef(), p, {p.x + size, p.y + size},
+        {(x - 55.5f) / ConAtlasWidth, (y - 55.5f) / ConAtlasHeight},
+        {(x + 55.5f) / ConAtlasWidth, (y + 55.5f) / ConAtlasHeight});
+    return true;
+}
+
 void shutdown() {
+    destroyTexture(brushTexture);
+    brushAttempted = false;
     for (auto& cached : sizedTextures) destroyTexture(cached);
     destroyTexture(sourceTexture);
     sizeAttempted = {};
