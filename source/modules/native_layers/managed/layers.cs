@@ -117,12 +117,14 @@ namespace Strokora.GameBridge
             DrawingEditCoordinator.CheckThread();
             if (defaultLayerId < 1 || defaultLayerId > 3) return -1;
             _defaultLayer = defaultLayerId - 1;
-            if (ReferenceEquals(module, null)) return 0;
+            if (ReferenceEquals(module, null)) { NativeCanvasBatching.Release(); return 0; }
             if (!IsSupported(module)) {
+                NativeCanvasBatching.Release();
                 if (ReferenceEquals(_module, module)) RestoreHiddenDrawables();
                 return -1;
             }
             if (!DrawingEditCoordinator.IsActive(module)) {
+                NativeCanvasBatching.Release();
                 if (module is SyncDrawModule && !IsSameSyncDrawing(module, out _)) {
                     RestoreHiddenDrawables();
                     for (int i = 0; i < 3; ++i) if (!Visible[i]) { Visible[i] = true; ++_revision; }
@@ -131,6 +133,7 @@ namespace Strokora.GameBridge
             }
             long previous = _generation;
             if (!Ensure(module)) return -1;
+            NativeCanvasBatching.Tick(module);
             if (DrawingEditCoordinator.IsFaulted) return 3;
             return previous != _generation ? 1 : 0;
         }
@@ -195,6 +198,7 @@ namespace Strokora.GameBridge
         {
             if (!Ensure(module) || layer < 0 || layer > 2) throw new InvalidOperationException("Native layer context unavailable.");
             if (Visible[layer] == visible) return;
+            NativeCanvasBatching.Release();
             if (_hub != null) WithSelectedLayer(module, layer, _buttons[layer].ToggleVisibility);
             else {
                 SyncDGPlayer syncPlayer = null;
@@ -463,6 +467,7 @@ namespace Strokora.GameBridge
         {
             DrawingEditCoordinator.CheckThread();
             if (DrawingEditCoordinator.IsBusy || _changing || _clear != null) throw new InvalidOperationException("Native drawing operation is active.");
+            NativeCanvasBatching.Release();
             RestoreHiddenDrawables(true);
             _module = null; _hub = null; _buttons = null; ++_revision; _status = "";
             DrawingEditCoordinator.Reset();
