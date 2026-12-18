@@ -11,10 +11,11 @@ namespace Strokora.GameBridge
             Vector2.zero, Vector2.right, Vector2.up
         };
 
-        internal static void Prepare(Polygon polygon, PressurePolygon contour)
+        internal static void Prepare(Polygon polygon, PressurePolygon contour, bool preview = false)
         {
             if (contour.Vertices == null || contour.Vertices.Length != contour.Points.Count ||
-                contour.Triangles == null || contour.Triangles.Length != (contour.Points.Count - 2) * 3)
+                contour.Triangles == null || contour.Triangles.Length % 3 != 0 ||
+                (!preview && contour.Triangles.Length != (contour.Points.Count - 2) * 3))
                 throw new InvalidOperationException("Pressure contour has no complete mesh.");
             var original = polygon.points;
             try {
