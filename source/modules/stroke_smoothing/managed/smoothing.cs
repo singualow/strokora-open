@@ -31,6 +31,8 @@ namespace Strokora.GameBridge
         public static bool Begin(DrawModule module, int strengthPercent)
         {
             Reset();
+            var style = BrushStyle.For(module);
+            if (style.Configured && style.Smoothing >= 0) strengthPercent = style.Smoothing;
             if (strengthPercent <= 0 || strengthPercent > 100 || !IsFreehandBrush(module) || module.IsPixelArt)
                 return false;
 
