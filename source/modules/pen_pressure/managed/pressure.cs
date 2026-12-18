@@ -93,6 +93,18 @@ namespace Strokora.GameBridge
             NativeFinish != null && NativeAppendFinishingPoint != null && NativeLastPosition != null &&
             SyncCurrentLines != null && SyncSavedMatch != null;
 
+        internal static Action BeforeBrushBoundary;
+        private static bool _fixedWidth;
+        internal static void UseFixedWidth() => _fixedWidth = true;
+
+        internal static void StoreIndependentUndo(UndoSystem history, IUndo undo)
+        {
+            var previous = _committingCapturedUndo;
+            _committingCapturedUndo = undo;
+            try { history.AddEvent(undo); }
+            finally { _committingCapturedUndo = previous; }
+        }
+
         public static bool BeginStroke(
             DrawModule drawModule,
             int brush,
@@ -122,9 +134,17 @@ namespace Strokora.GameBridge
                 !(freehand || tool == DrawModule.DrawTool.TipEx))
                 return false;
 
+            var style = BrushStyle.For(drawModule);
+            style.Endpoints(ref optimizeStart, ref optimizeEnd);
+            _fixedWidth = false;
             var preview = new PressurePreview(line,
-                ResolveJoinStyle(line.PolylineRenderer.Joins),
-                optimizeStart, optimizeEnd, fillEndGap);
+                style.Join(ResolveJoinStyle(line.PolylineRenderer.Joins)),
+                optimizeStart, optimizeEnd, fillEndGap, style);
+            if (style.Kind == BrushKind.Spray) {
+                Vector2? origin = drawModule.GetWorldCoordsIfOverDrawSurface(out var point)
+                    ? (Vector2)line.transform.InverseTransformPoint(point) : null;
+                preview.BeginSpray(origin, ChainEdges.For(drawModule));
+            }
             _sessionModule = drawModule;
             _activeModule = drawModule;
             _activeSurface = surface;
@@ -161,6 +181,7 @@ namespace Strokora.GameBridge
             if (!IsActive(drawModule))
                 return -1f;
 
+            if (_fixedWidth) return 1f;
             _activeBrush = Mathf.Clamp(brush, 1, 99);
             float distance = Mathf.Lerp(
                 0.01f, 0.07f,
@@ -183,7 +204,7 @@ namespace Strokora.GameBridge
             }
             float smoothed = PressureGeometry.SmoothPressure(PressureWindow, pressure);
 
-            float resolvedFactor = PressureGeometry.ResolvePressureFactor(
+            float resolvedFactor = _preview.Style.PressureFactor(
                 _activeBrush,
                 smoothed);
             if (isSpatiallyClose)
@@ -231,7 +252,7 @@ namespace Strokora.GameBridge
                 if (!ReferenceEquals(preview, _preview) || !IsActive(drawModule))
                     return (int)fallback;
 
-                if (_ignoreSingleClick && IsSingleClickPreview())
+                if (preview.Style.NoInk || (_ignoreSingleClick && IsSingleClickPreview()))
                 {
                     RemovePreview(drawModule);
                     completed = true;
@@ -239,9 +260,23 @@ namespace Strokora.GameBridge
                 }
                 var polygons = preview.Finish(RawPressureTail, _activeBrush, ResolveCurveChordError());
                 if (polygons == null || polygons.Count == 0 || !IsActive(drawModule)) return (int)fallback;
+                if (preview.Style.CanStamp) {
+                    polygons = PressureGeometry.ClipChain(polygons, ChainEdges.For(drawModule), default);
+                    if (polygons.Count == 0) {
+                        RemovePreview(drawModule);
+                        completed = true;
+                        return (int)FinishResult.Completed;
+                    }
+                }
                 var elements = GetCreatedDrawables(drawModule);
                 var line = _previewLine;
                 if (elements == null || !elements.Contains(line)) return (int)fallback;
+                if (preview.Style.Tint) {
+                    var stroke = new TintStroke { Module = drawModule, Preview = line, Style = preview.Style,
+                        Color = line.RGBColor, Polygons = polygons };
+                    ApplyTint(stroke);
+                    polygons = stroke.Polygons;
+                }
                 var group = new List<DrawableElement>(polygons.Count);
                 try {
                     foreach (var polygon in polygons) group.Add(CreatePolygon(drawModule, line, polygon));
@@ -291,12 +326,14 @@ namespace Strokora.GameBridge
 
         public static void FinishEnhancedStroke()
         {
+            BeforeBrushBoundary?.Invoke();
             if (IsActive(_activeModule))
                 NativeFinish.Invoke(_activeModule, new object[] { false });
         }
 
         public static void ResetSession()
         {
+            ClearTintIndex();
             StopSyncRecords();
             ResetStrokeState();
             PolygonGroups.Clear();
@@ -379,13 +416,14 @@ namespace Strokora.GameBridge
             var shape = UnityEngine.Object.Instantiate(DrawHelpers.Instance.FilledShape);
             try {
                 var renderer = line.GetGenericRenderer();
-                shape.Init(line.BrushSize, line.RGBColor, renderer.SortingOrder, renderer.SortingLayerID, line.Owner, module);
+                shape.Init(line.BrushSize, polygon.Tint ?? line.RGBColor, renderer.SortingOrder, renderer.SortingLayerID, line.Owner, module);
                 shape.Layer = line.Layer;
                 shape.transform.SetParent(line.transform.parent, false);
                 shape.transform.localPosition = line.transform.localPosition;
                 shape.transform.localRotation = line.transform.localRotation;
                 shape.transform.localScale = line.transform.localScale;
                 _preview.CopyAppearance(shape.Polygon);
+                if (polygon.Tint is Color tint) shape.Polygon.Color = tint;
                 PressurePolygonMesh.Prepare(shape.Polygon, polygon);
                 shape.SetColliderPoints(polygon.Points.ToArray());
                 ShapeFinishedField.SetValue(shape.ShapeCreator, true);
@@ -639,6 +677,7 @@ namespace Strokora.GameBridge
 
     internal sealed class PressurePolygon
     {
+        internal Color? Tint;
         public int StartSampleIndex;
         public int EndSampleIndex;
         public List<Vector2> Points;
@@ -646,7 +685,7 @@ namespace Strokora.GameBridge
         public int[] Triangles;
     }
 
-    internal static class PressureGeometry
+    internal static partial class PressureGeometry
     {
         private const float ConEpsilon = 0.000001f;
 
@@ -1018,11 +1057,11 @@ namespace Strokora.GameBridge
 
         internal static List<PressurePolygon> CreateWindow(
             IReadOnlyList<PressureSample> samples, int start, PressureJoinStyle joinStyle,
-            float curveChordError, bool optimizeStart, bool optimizeEnd, bool fillEndGap)
+            float curveChordError, bool optimizeStart, bool optimizeEnd, bool fillEndGap, BrushStyle style)
         {
             return BuildWindow(samples, Math.Max(0, start - 1),
                 Math.Min(samples.Count - 1, start + ConWindowStep), start,
-                joinStyle, curveChordError, optimizeStart, optimizeEnd, fillEndGap);
+                joinStyle, curveChordError, optimizeStart, optimizeEnd, fillEndGap, style);
         }
 
         private static List<PressurePolygon> BuildWindow(
@@ -1034,9 +1073,15 @@ namespace Strokora.GameBridge
             float curveChordError,
             bool optimizeStart,
             bool optimizeEnd,
-            bool fillEndGap)
+            bool fillEndGap, BrushStyle style)
         {
             Paths64 primitives = new Paths64();
+            if (style.Kind == BrushKind.Marker) {
+                AddChisel(primitives,samples,geometryStart,end,style);
+                var chisel = SplitRegion(primitives,end);
+                foreach (var part in chisel) part.StartSampleIndex = logicalStart;
+                return chisel;
+            }
             EdgeFrame[] frames = new EdgeFrame[end - geometryStart];
             if (joinStyle == PressureJoinStyle.Simple)
             {
@@ -1049,7 +1094,7 @@ namespace Strokora.GameBridge
                     samples,
                     geometryStart,
                     end,
-                    curveChordError);
+                    curveChordError, style.Kind == BrushKind.Liner ? style.A*.01f : 1f);
             }
             if (optimizeEnd && end == samples.Count - 1)
             {
@@ -1059,7 +1104,7 @@ namespace Strokora.GameBridge
                     geometryStart,
                     end,
                     curveChordError,
-                    fillEndGap);
+                    fillEndGap, style.Kind == BrushKind.Liner ? style.A*.01f : 1f);
             }
             for (int index = geometryStart; index < end; ++index)
             {
@@ -1456,7 +1501,7 @@ namespace Strokora.GameBridge
             IReadOnlyList<PressureSample> samples,
             int start,
             int end,
-            float chordError)
+            float chordError, float roundness)
         {
             if (!TryResolveStartCapFrame(
                     samples,
@@ -1482,7 +1527,7 @@ namespace Strokora.GameBridge
                 float angle = Mathf.PI * 0.5f +
                     Mathf.PI * index / segments;
                 points.Add(center +
-                    direction * (Mathf.Cos(angle) * capRadius) +
+                    direction * (Mathf.Cos(angle) * capRadius * roundness) +
                     perpendicular * (Mathf.Sin(angle) * capRadius));
             }
             AddPrimitive(primitives, points);
@@ -1527,7 +1572,7 @@ namespace Strokora.GameBridge
             int start,
             int end,
             float chordError,
-            bool fillEndGap)
+            bool fillEndGap, float roundness)
         {
             if (!TryResolveEndCapFrame(
                     samples,
@@ -1555,7 +1600,7 @@ namespace Strokora.GameBridge
                 float angle = -Mathf.PI * 0.5f +
                     Mathf.PI * index / segments;
                 points.Add(center +
-                    direction * (Mathf.Cos(angle) * capRadius) +
+                    direction * (Mathf.Cos(angle) * capRadius * roundness) +
                     perpendicular * (Mathf.Sin(angle) * capRadius));
             }
             AddPrimitive(primitives, points);
