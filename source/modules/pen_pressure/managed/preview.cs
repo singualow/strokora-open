@@ -15,7 +15,7 @@ namespace Strokora.GameBridge
         }
     }
 
-    internal sealed class PressurePreview : IDisposable
+    internal sealed partial class PressurePreview : IDisposable
     {
         private readonly DrawableLine _line;
         private readonly Polyline _source;
@@ -32,8 +32,19 @@ namespace Strokora.GameBridge
         private float _thickness, _maximumRadius;
         private bool _disposed;
 
-        internal PressurePreview(DrawableLine line, PressureJoinStyle join, bool start, bool end, bool gap)
+        internal readonly BrushStyle Style;
+        private readonly List<float> _speeds;
+        private readonly bool _pen;
+        private long _clock;
+
+        internal PressurePreview(DrawableLine line, PressureJoinStyle join, bool start, bool end, bool gap, BrushStyle style)
         {
+            Style = style;
+            if (style.Kind == BrushKind.Ink) {
+                _speeds = new List<float>();
+                _clock = System.Diagnostics.Stopwatch.GetTimestamp();
+                _pen = UnityEngine.InputSystem.Pen.current?.tip.isPressed == true;
+            }
             _line = line; _source = line.PolylineRenderer;
             if (DrawModule.DrawModuleInstance is ComicDrawModule && line.transform.parent != null &&
                 line.transform.parent.GetComponentInParent<ComicPanel>() is ComicPanel panel)
@@ -64,7 +75,19 @@ namespace Strokora.GameBridge
             }
             if (_dirty == int.MaxValue && count == _indices.Count)
                 return;
-            _contour ??= new PressureContour(_join, chordError, _start, _end, _gap);
+            if (_speeds != null && count > _speeds.Count) {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                float seconds = Math.Max(.001f, (float)(now-_clock)/System.Diagnostics.Stopwatch.Frequency);
+                float frequency = (count-_speeds.Count) / seconds;
+                _clock = now;
+                while (_speeds.Count < count) {
+                    int i = _speeds.Count;
+                    float speed = i == 0 ? 0 : Vector2.Distance(_source[i].point,_source[i-1].point) * frequency;
+                    if (i > 0) speed = Mathf.Lerp(speed,_speeds[i-1],Style.A*.009f);
+                    _speeds.Add(speed);
+                }
+            }
+            _contour ??= new PressureContour(_join, chordError, _start, _end, _gap, Style);
 
             int first = Math.Min(_dirty, _indices.Count);
             if (first > 0) --first;
@@ -77,6 +100,8 @@ namespace Strokora.GameBridge
                 if (!Finite(point.point.x) || !Finite(point.point.y) || !Finite(point.thickness))
                     throw new InvalidOperationException("Pressure preview contains an invalid sample.");
                 var value = PressureSample.FromPreview((Vector2)point.point, _source.Thickness, point.thickness);
+                if (Style.Draws)
+                    value = new PressureSample(value.Point, Style.Width(value.HalfWidth, _speeds?[index] ?? 0f, _pen));
                 _maximumRadius = Math.Max(_maximumRadius, value.HalfWidth);
                 if (_raw.Count > 0 && (_raw[_raw.Count - 1].Point - value.Point).sqrMagnitude <= 0.0000000001f)
                     _raw[_raw.Count - 1] = value;
@@ -84,10 +109,14 @@ namespace Strokora.GameBridge
                 _indices.Add(_raw.Count - 1);
             }
 
-            int tailStart = Math.Max(0, _raw.Count - PressureGeometry.ConEndTaperMinimumSamples);
+            int tailStart = Style.Tapered ? Style.TaperStart(_raw, _source.Thickness) :
+                Math.Max(0, _raw.Count - PressureGeometry.ConEndTaperMinimumSamples);
             int changed = Math.Min(sample, Math.Min(_predictedTail, tailStart));
+
+            if (Style.Tapered && changed < BrushStyle.ConTaperLimit) changed = 0;
             var prepared = _raw.GetRange(changed, _raw.Count - changed);
-            if (_end && _raw.Count >= PressureGeometry.ConEndTaperMinimumSamples) {
+            Style.ApplyTaper(prepared,changed,_source.Thickness);
+            if (_end && !Style.Draws && _raw.Count >= PressureGeometry.ConEndTaperMinimumSamples) {
                 var tail = PressureGeometry.PredictEndWidths(
                     _raw.GetRange(tailStart, _raw.Count - tailStart), new List<float>(pressureTail),
                     0, _source.Thickness, brush);
@@ -95,7 +124,7 @@ namespace Strokora.GameBridge
                     prepared[tailStart - changed + index] = tail[index];
             }
             var cached = _contour.Samples;
-            bool same = cached.Count == _raw.Count;
+            bool same = cached.Count == changed + prepared.Count;
             for (int index = 0; same && index < prepared.Count; ++index) {
                 var previous = cached[changed + index];
                 var current = prepared[index];
@@ -113,6 +142,11 @@ namespace Strokora.GameBridge
             if (Failed || _disposed) return;
             try {
                 Sync(pressureTail, brush, chordError);
+                if (Style.NoInk || _spray != null) {
+                    if (_spray != null) RenderSpray();
+                    _source.enabled = false;
+                    return;
+                }
                 if (_contour == null || _contour.Samples.Count < 2) {
                     foreach (var window in _visuals)
                         foreach (var visual in window) visual.enabled = false;
@@ -124,10 +158,11 @@ namespace Strokora.GameBridge
                     while (_visuals.Count <= window) _visuals.Add(new List<Polygon>());
                     var visuals = _visuals[window];
                     var polygons = _contour.Windows[window];
+                    if (Style.Tint) polygons = TintWindow(window, polygons);
                     for (int index = 0; index < polygons.Count; ++index) {
                         if (index == visuals.Count) visuals.Add(CreateVisual());
                         var visual = visuals[index];
-                        PressurePolygonMesh.Prepare(visual, polygons[index]);
+                        PressurePolygonMesh.Prepare(visual, polygons[index], Style.Tint);
                         visual.enabled = true;
                     }
                     for (int index = polygons.Count; index < visuals.Count; ++index) visuals[index].enabled = false;
@@ -146,7 +181,13 @@ namespace Strokora.GameBridge
         internal List<PressurePolygon> Finish(IReadOnlyCollection<float> pressureTail, int brush, float chordError)
         {
             Sync(pressureTail, brush, chordError);
-            if (_contour == null || _contour.Samples.Count < 2) return null;
+            if (_spray != null) {
+                RenderSpray();
+                return new SprayJob(_spray).Compute(System.Threading.CancellationToken.None);
+            }
+            if (_contour == null || _contour.Samples.Count == 0) return null;
+            if (_contour.Samples.Count == 1)
+                return Style.CanStamp ? PressureGeometry.Stamp(_contour.Samples[0], Style, chordError) : null;
             _contour.Rebuild();
             var result = new List<PressurePolygon>();
             foreach (var window in _contour.Windows) result.AddRange(window);
@@ -171,6 +212,11 @@ namespace Strokora.GameBridge
             polygon.enabled = false;
             polygon.UseFill = false;
             CopyAppearance(polygon);
+            if (Style.Tint) {
+                var tint = polygon.Color;
+                tint.a *= Style.D * .01f;
+                polygon.Color = tint;
+            }
             if (_panelMaterial != null) polygon.SetMaterialOverride(_panelMaterial);
             return polygon;
         }
@@ -222,8 +268,9 @@ namespace Strokora.GameBridge
         private readonly bool _start, _end, _gap;
         private int _dirtyWindow, _endReach;
 
-        internal PressureContour(PressureJoinStyle join, float chordError, bool start, bool end, bool gap)
-        { _join = join; _chordError = chordError; _start = start; _end = end; _gap = gap; }
+        private readonly BrushStyle _style;
+        internal PressureContour(PressureJoinStyle join, float chordError, bool start, bool end, bool gap, BrushStyle style)
+        { _style = style; _join = join; _chordError = chordError; _start = start; _end = end; _gap = gap; }
 
         internal IReadOnlyList<List<PressurePolygon>> Windows => _windows;
         internal IReadOnlyList<PressureSample> Samples => _samples;
@@ -249,7 +296,7 @@ namespace Strokora.GameBridge
             if (first < _windows.Count) _windows.RemoveRange(first, _windows.Count - first);
             for (int start = first * PressureGeometry.ConWindowStep; start < _samples.Count - 1;
                  start += PressureGeometry.ConWindowStep) {
-                var window = PressureGeometry.CreateWindow(_samples, start, _join, _chordError, _start, _end, _gap);
+                var window = PressureGeometry.CreateWindow(_samples, start, _join, _chordError, _start, _end, _gap, _style);
                 if (window.Count == 0) throw new InvalidOperationException("Pressure preview contains an empty window.");
                 _windows.Add(window);
             }
