@@ -1,3 +1,4 @@
+#include "interface/brushes.h"
 #include "runtime/ui.h"
 #include "interface/interface.h"
 #include "host/platform.h"
@@ -25,6 +26,7 @@ public:
     Strokora::Ui::Overlay::PaletteFillOverlayService paletteFill;
     Strokora::Ui::Overlay::ImmersiveOverlayState immersiveState;
     Strokora::Ui::Overlay::ImmersiveOverlayService immersive{immersiveState};
+    Strokora::Ui::Overlay::Brushes brushes;
     Strokora::Ui::Overlay::LayerOverlayService layers;
     Strokora::Ui::Overlay::CanvasTransformOverlayService canvasTransform;
 };
@@ -40,6 +42,7 @@ void UiService::initialize(const HostCallbacks& callbacks) {
 void UiService::prepareFrame(RenderFrame frame) {
     _impl->immersiveState.setInputAvailable(frame.isGameForeground);
     _impl->canvasTransform.setInputAvailable(frame.isGameForeground);
+    _impl->brushes.setInputAvailable(frame.isGameForeground);
     _impl->layers.setInputAvailable(frame.isGameForeground);
     std::lock_guard<std::mutex> lock(_impl->frameMutex);
     _impl->frame = std::move(frame);
@@ -48,19 +51,20 @@ void UiService::prepareFrame(RenderFrame frame) {
 void UiService::onWindowMessage(std::uint32_t message, std::uintptr_t wordParameter) noexcept {
     if (message == WM_SIZE || message == WM_DPICHANGED) {
         _impl->immersiveState.invalidateLayout(); _impl->canvasTransform.invalidateLayout();
-        _impl->layers.invalidateLayout();
+        _impl->layers.invalidateLayout(); _impl->brushes.invalidateLayout();
     }
     if (message == WM_KILLFOCUS || (message == WM_ACTIVATEAPP && wordParameter == 0)) {
         _impl->immersiveState.setInputAvailable(false); _impl->canvasTransform.setInputAvailable(false);
-        _impl->layers.setInputAvailable(false);
+        _impl->layers.setInputAvailable(false); _impl->brushes.setInputAvailable(false);
     }
     if (message == WM_SETFOCUS || (message == WM_ACTIVATEAPP && wordParameter != 0)) {
         _impl->immersiveState.setInputAvailable(true); _impl->canvasTransform.setInputAvailable(true);
-        _impl->layers.setInputAvailable(true);
+        _impl->layers.setInputAvailable(true); _impl->brushes.setInputAvailable(true);
     }
 }
 
 void UiService::renderOverlay() {
+    _impl->brushes.render();
     _impl->layers.onOverlayFrame();
     _impl->immersive.renderToggle(ReconnectDrawing::notice());
     _impl->canvasTransform.render();
@@ -75,6 +79,7 @@ void UiService::reset() noexcept {
         _impl->rightClickReservations.store(0, std::memory_order_release);
         _impl->suppressNextToggle.store(false, std::memory_order_release);
         _impl->immersiveState.reset();
+        _impl->brushes.publish({});
         _impl->layers.resetLayerSelector();
         _impl->canvasTransform.reset();
     } catch (...) {}
@@ -99,7 +104,7 @@ bool UiService::isOverlayActive(OverlayKind kind) const noexcept {
         case OverlayKind::Immersive:
             return _impl->immersiveState.isToggleActive();
         case OverlayKind::Layers:
-            return _impl->layers.isLayerSelectorActive() ||
+            return _impl->brushes.active() || _impl->layers.isLayerSelectorActive() ||
                 _impl->canvasTransform.isActive();
         case OverlayKind::None:
         default:
@@ -117,7 +122,7 @@ bool UiService::isOverlayHit(
         case OverlayKind::Immersive:
             return _impl->immersiveState.isToggleHit(x, y);
         case OverlayKind::Layers:
-            return _impl->layers.isLayerSelectorHit(x, y) ||
+            return _impl->brushes.hit(x, y) || _impl->layers.isLayerSelectorHit(x, y) ||
                 _impl->canvasTransform.isHit(x, y);
         case OverlayKind::None:
         default:
@@ -191,6 +196,14 @@ bool UiService::consumeImmersiveToggleRequest() noexcept {
 
 void UiService::resetImmersive() noexcept {
     _impl->immersiveState.reset();
+}
+
+void UiService::publishBrushPalette(const BrushPalette::Model& model) noexcept {
+    _impl->brushes.publish(model);
+}
+
+BrushPalette::Command UiService::consumeBrushCommand() noexcept {
+    return _impl->brushes.consume();
 }
 
 void UiService::publishLayerSelector(const Capabilities::LayerSelectorModel& model) {

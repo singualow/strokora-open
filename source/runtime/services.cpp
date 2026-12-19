@@ -1,3 +1,4 @@
+#include "modules/brush_palette/contract.h"
 #include "runtime/services.h"
 #include "runtime/module.h"
 #include "runtime/game/contract/input.h"
@@ -64,7 +65,7 @@ void* ModuleServices::resolve(const std::type_info& type) const {
     }
     if (type == typeid(Capabilities::LayerOverlay) && _descriptor->id != ModuleIds::ConNativeLayers)
         throw std::logic_error("module requested a foreign layer overlay port");
-    if ((type == typeid(Capabilities::ImmersiveOverlay) ||
+    if ((type == typeid(BrushPalette::Overlay) || type == typeid(Capabilities::ImmersiveOverlay) ||
          type == typeid(Capabilities::CanvasOverlay) ||
          type == typeid(Capabilities::LayerOverlay)) &&
         !containsCapabilities(declared, Capability::Ui)) {

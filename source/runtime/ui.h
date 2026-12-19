@@ -1,4 +1,6 @@
 #pragma once
+#include "modules/brush_palette/contract.h"
+
 
 #include "runtime/runtime.h"
 #include "runtime/game/contract/ui.h"
@@ -12,6 +14,7 @@ namespace Strokora::Game::Internal {
 using namespace Events;
 
 class UiService final : public Capabilities::Ui,
+                        public BrushPalette::Overlay,
                         public Capabilities::ImmersiveOverlay,
                         public Capabilities::CanvasOverlay,
                         public Capabilities::LayerOverlay {
@@ -49,6 +52,8 @@ public:
         const Capabilities::ImmersiveOverlayModel& model) noexcept override;
     bool consumeImmersiveToggleRequest() noexcept override;
     void resetImmersive() noexcept override;
+    void publishBrushPalette(const BrushPalette::Model& frame) noexcept override;
+    BrushPalette::Command consumeBrushCommand() noexcept override;
     void publishLayerSelector(const Capabilities::LayerSelectorModel& model) override;
     Capabilities::LayerCommand renderLayerSelector() override;
     bool isLayerSelectorRequestCurrent(const Capabilities::LayerCommand& command) const noexcept override;
