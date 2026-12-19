@@ -172,6 +172,7 @@ public:
                           Strokora::Ui::Theme::palette().primary,
                           isToggleAvailable,
                           error,
+                          binding.id == Core::ModuleIds::ConBrushPalette ||
                           binding.id == Core::ModuleIds::ConStrokeSmoothing ||
                                   binding.id == Core::ModuleIds::ConImmersiveMode
                               ? description : PanelWidgets::TextSpans{})
