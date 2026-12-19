@@ -21,6 +21,11 @@
 #include <stdexcept>
 #include <thread>
 
+#include "modules/brush_palette/contract.h"
+#include "host/platform.h"
+#include "resources/resources.h"
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
 namespace Strokora::Game::Internal {
 namespace {
 
@@ -111,19 +116,78 @@ private:
 
 class LayerSettingsPort final : public Core::SettingsPort {
 public:
-    explicit LayerSettingsPort(ModuleManager& modules) : _modules(modules) {}
-    Core::SettingsSnapshot snapshot() const override { return _modules.settings(Core::ModuleIds::ConNativeLayers); }
+    explicit LayerSettingsPort(ModuleManager& modules, Core::ModuleId owner = Core::ModuleIds::ConNativeLayers) : _modules(modules), _owner(owner) {}
+    Core::SettingsSnapshot snapshot() const override { return _modules.settings(_owner); }
     Core::Result submit(Core::SettingId key, Core::SettingValue value) override {
-        return _modules.requestSetting(Core::ModuleIds::ConNativeLayers, key, std::move(value));
+        return _modules.requestSetting(_owner, key, std::move(value));
     }
 private:
     ModuleManager& _modules;
+    Core::ModuleId _owner;
 };
+
+class BrushPaletteBridge final : public BrushPalette::Backend {
+public:
+    explicit BrushPaletteBridge(MonoApi& game) : _game(game) {}
+    bool ready() override {
+        if (!_game.isReady()) return false;
+        auto* image = Strokora::Mono::monoImageLoaded("Strokora.GameBridge");
+        if (!image) return false;
+        _thread = std::this_thread::get_id();
+#define STROKORA_BRUSH_BRIDGE(slot, ...) \
+        _##slot = Bindings::resolveMethod(image, Bindings::method("Strokora.GameBridge", __VA_ARGS__)).method; \
+        if (!_##slot) return false;
+#include "runtime/game/bindings/brushes.inc"
+#undef STROKORA_BRUSH_BRIDGE
+        const auto atlas = Platform::Windows::loadRcDataResource(
+            reinterpret_cast<HMODULE>(&__ImageBase), STROKORA_RESOURCE_BRUSHES);
+        if (!atlas || atlas.size > INT_MAX) return false;
+        auto bytes = atlas.bytes;
+        int size = static_cast<int>(atlas.size);
+        return success(_ready, {&bytes, &size});
+    }
+    BrushPalette::Anchor tick(bool available, bool expanded, BrushPalette::ToolPosition options) override {
+        auto* array = call(_tick, {&available, &expanded, &options.kind, &options.x, &options.y});
+        if (!array) return {};
+        if (Strokora::Mono::monoArrayLength(array) != 15)
+            throw std::runtime_error("笔刷栏快照格式错误");
+        auto* p = reinterpret_cast<const std::int32_t*>(Strokora::Mono::monoArrayAddrWithSize(array, sizeof(std::int32_t), 0));
+        return {p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13], p[14]};
+    }
+    bool configure(int session, int selected, const BrushPalette::Profile& profile, bool activate) override {
+        auto v = profile;
+        return success(_configure, {&session, &selected, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &activate});
+    }
+    bool push(DrawModuleRef module, bool available) override { return success(_push, {module.get(), &available}); }
+    void start(DrawModuleRef module) override { call(_start, {module.get()}); }
+    void stop() override { if (_stop && _game.isReady()) call(_stop, {}); }
+private:
+    void* call(void* method, std::initializer_list<void*> args) {
+        if (!method || !_game.isReady() || std::this_thread::get_id() != _thread)
+            throw std::runtime_error("笔刷工具桥当前不可用");
+        auto result = Strokora::Mono::Bridge::invoke(method, nullptr, const_cast<void**>(args.begin()));
+        if (result.exception) throw std::runtime_error(Strokora::Mono::Bridge::describeException(result.exception));
+        return result.value;
+    }
+    bool success(void* method, std::initializer_list<void*> args) {
+        bool result = false;
+        if (!Bindings::readBoxedValue(call(method, args), &result, sizeof(result)))
+            throw std::runtime_error("无效的笔刷工具返回值");
+        return result;
+    }
+    MonoApi& _game;
+    std::thread::id _thread;
+#define STROKORA_BRUSH_BRIDGE(slot, ...) void* _##slot = nullptr;
+#include "runtime/game/bindings/brushes.inc"
+#undef STROKORA_BRUSH_BRIDGE
+};
+
 
 class Backends final : public ModuleBackendServices {
 public:
     Backends(MonoApi& game, UiService& ui, ModuleManager& modules)
-        : _lines{[&game] { return game.isStraightLineReady(); },
+        : _brushBridge(game), _brushSettings(modules, Core::ModuleIds::ConBrushPalette),
+          _lines{[&game] { return game.isStraightLineReady(); },
               [&game](DrawModuleRef module) { return game.beginStraightLine(module); },
               [&game](DrawModuleRef module) { return game.straightenCurrentLine(module); },
               [&game] { game.resetStraightLine(); }},
@@ -193,6 +257,11 @@ public:
               [this] { _endingBridge.reset(); }} {}
 
     void* resolve(Core::ModuleId owner, const std::type_info& type) noexcept override {
+        if (owner == Core::ModuleIds::ConBrushPalette) {
+            if (type == typeid(BrushPalette::Backend)) return static_cast<BrushPalette::Backend*>(&_brushBridge);
+            if (type == typeid(BrushPalette::Overlay)) return static_cast<BrushPalette::Overlay*>(&_ui);
+            if (type == typeid(Core::SettingsPort)) return static_cast<Core::SettingsPort*>(&_brushSettings);
+        }
         if (owner == Core::ModuleIds::ConCanvasMask && type == typeid(CanvasMask::Backend)) return &_mask;
         if (owner == Core::ModuleIds::ConEndingGuard && type == typeid(EndingGuard::Backend)) return &_ending;
         if (owner == Core::ModuleIds::ConLobbyFullscreen && type == typeid(LobbyFullscreen::Backend)) return &_fullscreen;
@@ -211,6 +280,8 @@ public:
     }
 
 private:
+    BrushPaletteBridge _brushBridge;
+    LayerSettingsPort _brushSettings;
     StraightLines::Backend _lines;
     StrokeSmoothing::Backend _smoothing;
     UiService& _ui;

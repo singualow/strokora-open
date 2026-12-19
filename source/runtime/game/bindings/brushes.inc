@@ -1,0 +1,6 @@
+STROKORA_BRUSH_BRIDGE(ready, "Strokora.GameBridge.BrushPaletteBridge", "BindingsReady", "System.Boolean", true, "System.IntPtr", "System.Int32")
+STROKORA_BRUSH_BRIDGE(tick, "Strokora.GameBridge.BrushPaletteBridge", "Tick", "System.Int32[]", true, "System.Boolean", "System.Boolean", "System.Int32", "System.Int32", "System.Int32")
+STROKORA_BRUSH_BRIDGE(configure, "Strokora.GameBridge.BrushPaletteBridge", "Configure", "System.Boolean", true, "System.Int32", "System.Int32", "System.Int32", "System.Int32", "System.Int32", "System.Int32", "System.Int32", "System.Int32", "System.Int32", "System.Boolean")
+STROKORA_BRUSH_BRIDGE(push, "Strokora.GameBridge.BrushPaletteBridge", "Push", "System.Boolean", true, "DrawModule", "System.Boolean")
+STROKORA_BRUSH_BRIDGE(start, "Strokora.GameBridge.BrushPaletteBridge", "Start", "System.Void", true, "DrawModule")
+STROKORA_BRUSH_BRIDGE(stop, "Strokora.GameBridge.BrushPaletteBridge", "Stop", "System.Void", true)
