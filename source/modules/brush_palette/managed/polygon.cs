@@ -30,6 +30,7 @@ namespace Strokora.GameBridge
             _polygon=null;
         }
 
+        internal static RectTransform OptionParent => _rect;
         private static int _optionTool=-1;
         private static Vector2 _optionScreen;
         private static void PositionOptions(int tool,int x,int y)
@@ -38,10 +39,10 @@ namespace Strokora.GameBridge
             _optionScreen=new Vector2(x,Screen.height-y);
         }
 
-        private static bool OptionOrigin(out Vector2 origin)
+        internal static bool OptionOrigin(bool selection,bool region,out Vector2 origin)
         {
             origin=default;
-            if (_rect==null || _optionTool!=(_lasso ? Lasso : Selection)) return false;
+            if (_rect==null || _optionTool!=(selection ? (_lasso ? Lasso : Selection) : region ? RegionGradient : Gradient)) return false;
             var canvas=_rect.GetComponentInParent<Canvas>()?.rootCanvas;
             var camera=canvas!=null && canvas.renderMode!=RenderMode.ScreenSpaceOverlay ? canvas.worldCamera ?? Camera.main : null;
             if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(_rect,_optionScreen,camera,out origin)) return false;
@@ -52,6 +53,7 @@ namespace Strokora.GameBridge
         }
 
         private static void BeginSelection() => _polygon??=new PolygonTool(_rect);
+
 
         private static bool PolygonInput(DrawModule module,bool available)
         {
@@ -221,7 +223,7 @@ namespace Strokora.GameBridge
 
             internal void Tick()
             {
-                bool show=OptionOrigin(out var origin);
+                bool show=OptionOrigin(true,false,out var origin);
                 Place(_single.Edge,show,origin);
                 Place(_all.Edge,show,origin+new Vector2(40,0));
                 _single.Highlight(!AllLayers);

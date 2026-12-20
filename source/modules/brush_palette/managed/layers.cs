@@ -28,7 +28,7 @@ namespace Strokora.GameBridge
 
         internal static int PackHint(int index,float x,float y,int width,int height)
         {
-            if ((uint)index>=2 || width<=0 || height<=0 || !(x>=0 && x<=width && y>=0 && y<=height)) return 0;
+            if ((uint)index>=6 || width<=0 || height<=0 || !(x>=0 && x<=width && y>=0 && y<=height)) return 0;
             return ((index+1)<<28) | ((int)Math.Round(x/width*16383)<<14) | (int)Math.Round(y/height*16383);
         }
 
