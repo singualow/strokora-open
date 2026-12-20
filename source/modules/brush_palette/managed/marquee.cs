@@ -6,6 +6,70 @@ using UnityEngine.UI;
 namespace Strokora.GameBridge
 {
 
+    internal sealed class GradientOutline
+    {
+        private MarqueeGraphic _frame;
+        private readonly List<Vector2> _points=new List<Vector2>();
+        private Vector2 _origin,_x,_y;
+        private int _count;
+        private bool _closed;
+
+        internal void Remove()
+        {
+            if (_frame==null) return;
+            _frame.gameObject.SetActive(false);
+            Object.Destroy(_frame.gameObject);
+            _frame=null;
+        }
+
+        internal void Show(PathD path,bool closed)
+        {
+            var parent=BrushPaletteBridge.OptionParent;
+            var camera=Camera.main;
+            if (parent==null || camera==null) { Remove(); return; }
+            if (_frame==null || _frame.transform.parent!=parent) {
+                Remove();
+                var go=new GameObject("Strokora Gradient selection",typeof(RectTransform)) {
+                    layer=parent.gameObject.layer,hideFlags=HideFlags.DontSave
+                };
+                var rect=(RectTransform)go.transform;
+                rect.SetParent(parent,false);
+                rect.anchorMin=rect.anchorMax=rect.pivot=new Vector2(.5f,.5f);
+                _frame=go.AddComponent<MarqueeGraphic>();
+                _frame.raycastTarget=false;
+                _count=0;
+            }
+            var canvas=_frame.canvas?.rootCanvas;
+            var ui=canvas!=null && canvas.renderMode!=RenderMode.ScreenSpaceOverlay ? canvas.worldCamera ?? camera : null;
+            Vector2 Local(Vector2 world)
+            {
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(parent,camera.WorldToScreenPoint(world),ui,out var pos);
+                return pos;
+            }
+
+            var origin=Local(Vector2.zero);
+            var x=Local(Vector2.right)-origin;
+            var y=Local(Vector2.up)-origin;
+
+            origin-=parent.rect.center;
+            if (_count==path.Count && _closed==closed && origin==_origin && x==_x && y==_y) return;
+            _origin=origin; _x=x; _y=y; _count=path.Count; _closed=closed;
+            _points.Clear();
+            int count=Mathf.Min(path.Count,2048);
+            for (int i=0;i<count;i++) {
+                var p=path[(int)((long)i*(path.Count-1)/(count-1))];
+                _points.Add(origin+x*(float)p.x+y*(float)p.y);
+            }
+            if (closed) _points.Add(_points[0]);
+            var min=_points[0];
+            var max=min;
+            foreach (var p in _points) { min=Vector2.Min(min,p); max=Vector2.Max(max,p); }
+            _frame.rectTransform.anchoredPosition=(min+max)*.5f;
+            _frame.rectTransform.sizeDelta=max-min+Vector2.one*4;
+            _frame.Trace(_points);
+        }
+    }
+
     internal sealed class MarqueeGraphic : MaskableGraphic
     {
         private const float Pitch=10, InkLength=5.5f;
