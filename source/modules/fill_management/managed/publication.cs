@@ -10,12 +10,11 @@ namespace Strokora.GameBridge
 {
     internal static partial class FillBridge
     {
-        private static void PrepareLocalMesh(DrawableShape shape, List<Vector2> contour)
+        private static void PrepareLocalMesh(Polygon polygon, List<Vector2> contour)
         {
-            if (ReferenceEquals(contour, shape.Polygon.points)) contour = new List<Vector2>(contour);
+            if (ReferenceEquals(contour, polygon.points)) contour = new List<Vector2>(contour);
             var triangles = VectorFillSolver.Triangulate(contour);
             var vertices = Vertices(contour);
-            var polygon = shape.Polygon;
             var original = polygon.points;
             try
             {
@@ -349,7 +348,7 @@ namespace Strokora.GameBridge
                     Vector3 position = shape.transform.localPosition;
                     shape.transform.localPosition = new Vector3(position.x, position.y, 0);
                     if (!request.IsCurrent) return;
-                    PrepareLocalMesh(shape, contour);
+                    PrepareLocalMesh(shape.Polygon, contour);
                     shape.SetColliderPoints(contour.ToArray());
                     module.CheckSpecialMode(shape, true);
                     shape.OutlinePolyLine.points = new List<PolylinePoint>();
