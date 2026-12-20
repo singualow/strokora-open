@@ -49,6 +49,10 @@
       <HintPath>$(StrokoraGameManagedDir)\UnityEngine.ImageConversionModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="AdvancedColorPicker">
+      <HintPath>$(StrokoraGameManagedDir)\AdvancedColorPicker.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="UnityUIExtensions">
       <HintPath>$(StrokoraGameManagedDir)\UnityUIExtensions.dll</HintPath>
       <Private>false</Private>

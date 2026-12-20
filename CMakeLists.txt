@@ -64,6 +64,7 @@ set(STROKORA_GAME_BRIDGE_MANAGED_DEPENDENCIES
     "${GUGU_GAME_MANAGED_DIR}/UnityEngine.CoreModule.dll"
     "${GUGU_GAME_MANAGED_DIR}/UnityEngine.AnimationModule.dll"
     "${GUGU_GAME_MANAGED_DIR}/UnityEngine.ImageConversionModule.dll"
+    "${GUGU_GAME_MANAGED_DIR}/AdvancedColorPicker.dll"
     "${GUGU_GAME_MANAGED_DIR}/UnityUIExtensions.dll"
     "${GUGU_GAME_MANAGED_DIR}/UnityEngine.TextCoreFontEngineModule.dll"
     "${GUGU_GAME_MANAGED_DIR}/UnityEngine.Physics2DModule.dll"
