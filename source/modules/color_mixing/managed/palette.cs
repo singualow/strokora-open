@@ -100,7 +100,7 @@ namespace Strokora.GameBridge
                    !module.HasSubmitted;
         }
 
-        private static bool TryResolvePalette(
+        internal static bool TryResolvePalette(
             DrawModule module,
             out ToggleClick toggle,
             out RectTransform popup)
