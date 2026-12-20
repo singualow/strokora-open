@@ -1,6 +1,7 @@
 #include "modules/brush_palette/contract.h"
 #include "runtime/game/module.h"
 #include "runtime/game/contract/drawing.h"
+#include "runtime/game/contract/tools.h"
 #include "runtime/game/contract/subscriptions.h"
 #include "runtime/game/contract/input.h"
 #include "runtime/game/contract/ui.h"
@@ -15,7 +16,7 @@ public:
     explicit PaletteModule(const Core::ModuleServices& services)
         : _backend(services.service<Backend>()), _overlay(services.service<Overlay>()),
           _settings(services.service<Core::SettingsPort>()), _hooks(services.service<Capabilities::Hooks>()),
-          _ui(services.service<Capabilities::Ui>()), _input(services.service<Capabilities::Input>()) {
+          _undo(services.service<Capabilities::Undo>()), _ui(services.service<Capabilities::Ui>()), _input(services.service<Capabilities::Input>()) {
         for (int row = 0; row < ConCount; ++row)
             _profiles[row] = ConPresets[row].defaults();
     }
@@ -67,9 +68,16 @@ public:
         if (!_backend.ready()) return Core::Result::failure("笔刷工具桥不可用");
 
         _hooks.before<Events::DrawUpdateContext>(40, [this](auto& event) {
-            if (event.shouldCallOriginal() && (_model.selected == static_cast<int>(Kind::Push) || _model.anchor.activeTool() >= ConCount) &&
-                _backend.push(event.drawModule, _available && !_ui.isGameMouseBlocked()))
+            if (!event.shouldCallOriginal()) return;
+            const int tool = _model.anchor.activeTool();
+            const bool available = _available && !_ui.isGameMouseBlocked();
+            if (tool == ConGradient || tool == ConRegionGradient) {
+                auto capture = _undo.begin();
+                if (_backend.push(event.drawModule, available)) event.cancelOriginal();
+            } else if ((_model.selected == static_cast<int>(Kind::Push) || tool >= ConSelection) &&
+                       _backend.push(event.drawModule, available)) {
                 event.cancelOriginal();
+            }
         });
 
         _hooks.after<Events::CreateNewLineContext>(305, [this](auto& event) {
@@ -229,6 +237,7 @@ private:
     Overlay& _overlay;
     Core::SettingsPort& _settings;
     Capabilities::Hooks& _hooks;
+    Capabilities::Undo& _undo;
     Capabilities::Ui& _ui;
     Capabilities::Input& _input;
     Capabilities::InputCursor _frames;
@@ -247,7 +256,7 @@ STROKORA_MODULE_ENTRY(
     Core::PersistencePolicy::Persistent,
     true,
     45,
-    Capability::Hooks | Capability::Ui | Capability::Input,
+    Capability::Hooks | Capability::Undo | Capability::Ui | Capability::Input,
     "enhancements",
     "多种笔刷工具",
     "选中画笔后，再次点击画笔按钮展开或收起笔刷栏，喷枪仅佳作簿可用",

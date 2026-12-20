@@ -95,8 +95,7 @@ namespace Strokora.GameBridge
                 var centers = new (float x,float y)[] { (67,68.5f),(67.5f,69),(63,68),(70,65),(65,64),
                     (61.5f,64.5f),(63.5f,64),(59.5f,66),(61,63.5f),(64,64),(64,64),(64,64),(64,64) };
                 for (int i=0;i<Icons.Length;i++) {
-                    int cell=i<Selection ? i : i+2;
-                    float x=128*(cell%3)+centers[cell].x, y=128*(cell/3)+centers[cell].y;
+                    float x=128*(i%3)+centers[i].x, y=128*(i/3)+centers[i].y;
                     Icons[i]=Sprite.Create(texture,new Rect(x-55.5f,texture.height-y-55.5f,111,111),
                         new Vector2(.5f,.5f),100f,0,SpriteMeshType.FullRect);
                     Icons[i].hideFlags=HideFlags.DontSave;
@@ -271,10 +270,12 @@ namespace Strokora.GameBridge
             _click.Clicked = false;
             PositionOptions(expanded ? tool : -1,x,y);
             TickPolygon();
-            Frame[14]=expanded ? (_polygon?.ScopeHint() ?? 0) : 0;
-            int active=_polygon!=null ? 64 | (_lasso ? 2048 : 0) : 0;
+            int hint=FillBridge.TickGradient(module, _available);
+            Frame[14]=expanded ? (_polygon?.ScopeHint() ?? hint) : 0;
+            int active=_polygon!=null ? 64 | (_lasso ? 2048 : 0) : FillBridge.GradientFlags(module);
             if (_icon!=null) {
-                int index=_polygon!=null ? (_lasso ? Lasso : Selection) : (int)BrushStyle.Selected.Kind;
+                int index=(active&64)!=0 ? (_lasso ? Lasso : Selection) : active==0 ? (int)BrushStyle.Selected.Kind :
+                    (active&1024)!=0 ? RegionGradient : Gradient;
                 if (_icon.sprite!=Icons[index]) _icon.sprite=Icons[index];
             }
             MaintainPush(module, _available && active==0);
@@ -363,7 +364,7 @@ namespace Strokora.GameBridge
         private static int[] Hidden()
         {
             PositionOptions(-1,0,0);
-            ResetPolygon();
+            LeaveTool();
             CancelPush();
             if (_click != null) _click.Clicked = false;
             if (_board == null) return null;
@@ -371,7 +372,7 @@ namespace Strokora.GameBridge
             return Frame;
         }
 
-        private const int Selection=(int)BrushKind.Push+1, Lasso=Selection+1;
+        private const int Gradient=(int)BrushKind.Push+1, RegionGradient=Gradient+1, Selection=Gradient+2, Lasso=Gradient+3;
         private static bool _lasso;
 
         private static void TickPolygon()
@@ -388,23 +389,31 @@ namespace Strokora.GameBridge
         }
 
         private static int ToolFlags() =>
+            (FillBridge.CanPickGradient(_board) ? 128 : 0) |
             (_board.SpecialMode==GameSpecialMode.Normal ? 256 : 0);
 
         private static void LeaveTool()
         {
             ResetPolygon();
+            if (!ReferenceEquals(_board,null)) FillBridge.LeaveBrushGradient(_board);
         }
 
         private static bool PickTool(int kind)
         {
-            if (kind<Selection || (ToolFlags() & 256)==0) return false;
+            if ((ToolFlags() & (kind>=Selection ? 256 : 128))==0) return false;
             if (_board.ActiveDrawTool!=DrawModule.DrawTool.Brush) _board.ActivateTool(DrawModule.DrawTool.Brush);
             if (_board.ActiveDrawTool!=DrawModule.DrawTool.Brush) return false;
-            if (_lasso!=(kind==Lasso)) {
+            if (kind>=Selection) {
+                FillBridge.LeaveBrushGradient(_board);
+                if (_lasso!=(kind==Lasso)) {
+                    ResetPolygon();
+                    _lasso=kind==Lasso;
+                }
+                BeginSelection();
+            } else {
+                if (!FillBridge.PickGradient(_board,kind==RegionGradient)) return false;
                 ResetPolygon();
-                _lasso=kind==Lasso;
             }
-            BeginSelection();
             return true;
         }
 
@@ -413,7 +422,7 @@ namespace Strokora.GameBridge
         {
             if (serial != _serial || (uint)kind > Lasso || _board == null ||
                 !ReferenceEquals(_board, DrawModule.DrawModuleInstance) || !CanEdit(_board) || Busy(_board)) return false;
-            if (kind>=Selection) return activate && PickTool(kind);
+            if (kind>=Gradient) return activate && PickTool(kind);
             if (!BrushStyle.AllowedOn(_board, (BrushKind)kind) ||
                 (kind == (int)BrushKind.Push && !CanPush(_board))) return false;
             if (activate) LeaveTool();
