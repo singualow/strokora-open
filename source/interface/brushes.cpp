@@ -78,7 +78,7 @@ void Brushes::publish(const Model& model) noexcept {
     if (old.session != a.session || old.mode != a.mode || old.width != a.width || old.height != a.height ||
         old.left != a.left || old.top != a.top || old.right != a.right || old.bottom != a.bottom ||
         old.railRight != a.railRight || old.safeTop != a.safeTop || old.safeBottom != a.safeBottom ||
-        old.shows(ConSelection) != a.shows(ConSelection) ||
+        old.shows(ConGradient) != a.shows(ConGradient) || old.shows(ConSelection) != a.shows(ConSelection) ||
         old.canPush() != a.canPush() || old.busy() != a.busy() || old.belowWidth() != a.belowWidth() ||
         _model.open != model.open || _model.details != model.details || (model.details && _model.selected != model.selected))
         invalidateLocked();
@@ -228,11 +228,11 @@ void toolTooltip(const char* name,const char* action,ImVec2 at,float dpi) {
 }
 }
 
-static void renderSelectionHint(int snapshot) {
+static void renderFillToolHint(int snapshot) {
     if (snapshot<=0 || !ImGui::GetCurrentContext() || ImGui::IsMouseDown(0)) return;
-    constexpr const char* names[]={"单层（仅当前图层）","全层（所有可编辑图层）"};
+    constexpr const char* names[]={"单层（仅当前图层）","全层（所有可编辑图层）","选区渐变","起始色","终点色","拖动取色或点击进入调色板"};
     const int id=snapshot>>28;
-    if (id<1 || id>2) return;
+    if (id<1 || id>6) return;
     const auto display=ImGui::GetIO().DisplaySize;
     const float dpi=Theme::dpiScale();
     const float x=((snapshot>>14)&16383)/16383.f*display.x;
@@ -267,7 +267,7 @@ void Brushes::render() {
     if (!model.open || !model.anchor.visible() || model.selected < 0 || model.selected >= ConCount) return;
     auto layout = layoutBrushes(model, display, dpi);
     if (layout.size.x <= 0) return;
-    if (model.anchor.shape()) renderSelectionHint(model.anchor.scopeHint);
+    if (model.anchor.activeTool() >= ConCount) renderFillToolHint(model.anchor.scopeHint);
     if (_shown != revision) {
         _release = ImGui::IsMouseDown(0);
         _editing = -1;
@@ -317,9 +317,9 @@ void Brushes::render() {
                 ImGui::GetColorU32(selected ? colors.primarySoft : colors.surface),row*.22f);
             if (selected) list.AddRect(p1,p2,ImGui::GetColorU32(
                 ImGui::ColorConvertFloat4ToU32(colors.primary),.55f),row*.22f,std::max(1.f,dpi));
-            constexpr const char* tools[]={"矩形选区","套索选区"};
+            constexpr const char* tools[]={"渐变上色工具","选区渐变","矩形选区","套索选区"};
             const char* title = i<ConCount ? ConPresets[i].title : tools[i-ConCount];
-            if (!Brand::drawBrush(list, i < ConCount ? i : i + 2, center, std::round(row*.83f))) {
+            if (!Brand::drawBrush(list, i, center, std::round(row*.83f))) {
                 const char* label = title;
                 const float font = std::min(ImGui::GetFontSize(),row*.88f*ImGui::GetFontSize()/ImGui::CalcTextSize(label).x);
                 list.AddText(ImGui::GetFont(),font,{p.x+row*.06f,p.y+(row-font)*.5f},ImGui::GetColorU32(colors.onSurface),label);

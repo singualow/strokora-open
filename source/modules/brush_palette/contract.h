@@ -9,7 +9,7 @@ namespace Strokora::Game::BrushPalette {
 
 enum class Kind : int { Ordinary, Nib, Pencil, Liner, Marker, Ink, Flat, Spray, Push, Count };
 inline constexpr int ConCount = static_cast<int>(Kind::Count);
-inline constexpr int ConSelection = ConCount;
+inline constexpr int ConGradient = ConCount, ConRegionGradient = ConCount+1, ConSelection = ConCount+2;
 inline constexpr int ConLasso = ConSelection+1, ConStripCount = ConLasso+1;
 inline constexpr int ConFields = 7;
 inline constexpr int ConTintColumn = 6;
@@ -76,16 +76,19 @@ struct Anchor {
 
     bool shows(int kind) const {
         if (kind == ConSelection || kind == ConLasso) return (flags & 256) != 0;
+        if (kind == ConGradient || kind == ConRegionGradient) return (flags & 128) != 0;
         return kind != static_cast<int>(Kind::Spray) || mode == 1;
     }
     bool canPush() const { return (flags & 16) != 0; }
     int activeTool() const {
         if (shape()) return (flags & 2048) ? ConLasso : ConSelection;
+        if (flags & 512) return (flags & 1024) ? ConRegionGradient : ConGradient;
         return -1;
     }
     void selectTool(int kind) {
-        flags &= ~(1 | 64 | 2048);
+        flags &= ~(1 | 64 | 512 | 1024 | 2048);
         if (kind == ConLasso || kind == ConSelection) flags |= 64 | (kind == ConLasso ? 2048 : 0);
+        else if (kind == ConGradient || kind == ConRegionGradient) flags |= 512 | (kind == ConRegionGradient ? 1024 : 0);
         else flags |= 1;
     }
     bool shape() const { return (flags & 64) != 0; }
