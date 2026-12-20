@@ -65,11 +65,12 @@ namespace Strokora.GameBridge
             else CancelPush();
         }
 
-        public static bool Push(DrawModule module,bool available)
+        public static bool Push(DrawModule module,bool available,int gap)
         {
             if (!ReferenceEquals(module,_board)) return false;
             if (module.ActiveDrawTool==DrawModule.DrawTool.Brush) {
                 if (_polygon!=null) return PolygonInput(module,available);
+                if (FillBridge.UsesGradient(module)) return FillBridge.GradientInput(module,available && _available,gap);
             }
             if (BrushStyle.For(module).Kind!=BrushKind.Push) return false;
             if (!available || !_available || !CanEdit(module) || !CanPush(module) ||

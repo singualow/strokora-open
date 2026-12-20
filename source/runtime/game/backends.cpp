@@ -7,6 +7,7 @@
 #include "modules/stroke_smoothing/contract.h"
 #include "modules/reconnect_drawing/contract.h"
 #include "modules/fill_management/contract.h"
+#include "modules/fill_management/internal.h"
 #include "modules/level_unlock/internal.h"
 #include "modules/legacy_brush/internal.h"
 #include "modules/button_limits/internal.h"
@@ -158,7 +159,10 @@ public:
         auto v = profile;
         return success(_configure, {&session, &selected, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &activate});
     }
-    bool push(DrawModuleRef module, bool available) override { return success(_push, {module.get(), &available}); }
+    bool push(DrawModuleRef module, bool available) override {
+        int gap = FillManagement::gapTolerance();
+        return success(_push, {module.get(), &available, &gap});
+    }
     void start(DrawModuleRef module) override { call(_start, {module.get()}); }
     void stop() override { if (_stop && _game.isReady()) call(_stop, {}); }
 private:
