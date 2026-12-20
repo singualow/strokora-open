@@ -11,7 +11,7 @@ namespace Strokora.GameBridge
         private static readonly FieldInfo Module = ReflectionHelper.FindField(
             typeof(AbstractLineSelect), "myDrawModule", typeof(DrawModule));
         private static readonly FieldInfo Overlap = ReflectionHelper.FindField(
-            typeof(AbstractLineSelect), "overlapPointForCollider", typeof(global::System.Func<UnityEngine.Vector2,System.Boolean>));
+            typeof(AbstractLineSelect), "checkOverlapWithWorldPoint", typeof(global::System.Func<UnityEngine.Vector2,System.Boolean>));
         private static readonly FieldInfo Hover = ReflectionHelper.FindField(
             typeof(AbstractLineSelect), "mouseIsOverLine", typeof(global::System.Boolean));
         private static readonly FieldInfo RayPosition = ReflectionHelper.FindField(
